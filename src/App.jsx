@@ -1809,6 +1809,30 @@ export default function App() {
       return false;
     }
   });
+  const [dockSize, setDockSize] = useState(() => {
+    try {
+      return localStorage.getItem("swar-dock-size") || "normal";
+    } catch {
+      return "normal";
+    }
+  });
+
+  const cycleDockSize = useCallback(() => {
+    setDockSize((prev) => {
+      const next = prev === "compact" ? "normal" : prev === "normal" ? "expanded" : "compact";
+      try {
+        localStorage.setItem("swar-dock-size", next);
+      } catch {}
+      return next;
+    });
+  }, []);
+
+  const handleSetDockSize = useCallback((size) => {
+    setDockSize(size);
+    try {
+      localStorage.setItem("swar-dock-size", size);
+    } catch {}
+  }, []);
   const [theme, setTheme] = useState(() => {
     try {
       return localStorage.getItem("swar-theme") ?? "light";
@@ -4038,11 +4062,22 @@ export default function App() {
         <AnimatePresence>
         <Motion.div
           key="dock"
-          className="player-dock warm-dock"
+          className={`player-dock warm-dock size-${dockSize}`}
           initial={{ y: 110, opacity: 0 }}
           animate={{ y: 0, opacity: 1, transition: { type: "spring", stiffness: 140, damping: 22, opacity: { duration: 0.5 } } }}
           exit={{ y: 110, opacity: 0, transition: { duration: 0.4, ease: EASE_EXIT } }}
         >
+          {/* Top Interactive Resize Bar */}
+          <button
+            type="button"
+            className="dock-resize-bar"
+            onClick={cycleDockSize}
+            title={`Player dock size: ${dockSize}. Click to toggle Small / Normal / Big.`}
+            aria-label="Toggle player dock size"
+          >
+            <span className="dock-resize-pill" />
+          </button>
+
           {/* Mobile Hairline Progress Bar */}
           <div className="dock-mobile-progress" aria-hidden="true">
             <div
@@ -4164,10 +4199,41 @@ export default function App() {
                 aria-label="Volume"
               />
             </div>
+            {/* Dock Size Controls: S / M / L */}
+            <div className="dock-size-pill-group" role="group" aria-label="Player dock size">
+              <button
+                type="button"
+                className={`dock-size-btn ${dockSize === "compact" ? "is-active" : ""}`}
+                onClick={() => handleSetDockSize("compact")}
+                title="Small / Compact player (S)"
+                aria-label="Small player"
+              >
+                S
+              </button>
+              <button
+                type="button"
+                className={`dock-size-btn ${dockSize === "normal" ? "is-active" : ""}`}
+                onClick={() => handleSetDockSize("normal")}
+                title="Normal / Standard player (M)"
+                aria-label="Normal player"
+              >
+                M
+              </button>
+              <button
+                type="button"
+                className={`dock-size-btn ${dockSize === "expanded" ? "is-active" : ""}`}
+                onClick={() => handleSetDockSize("expanded")}
+                title="Big / Expanded player (L)"
+                aria-label="Big player"
+              >
+                L
+              </button>
+            </div>
             <button
               className="dock-icon-btn"
               onClick={() => setImmersive(true)}
               aria-label="Fullscreen player"
+              title="Open full screen player"
             >
               <Maximize2 size={16} />
             </button>
