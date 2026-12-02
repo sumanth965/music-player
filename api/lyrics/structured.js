@@ -34,7 +34,10 @@ export default async function handler(req, res) {
   const key = JSON.stringify(track);
   const now = Date.now();
   const cached = cache.get(key);
-  if (cached?.until > now) return res.json(cached.value);
+  if (cached?.until > now) {
+    res.setHeader('Cache-Control', cached.value.lines.length ? 'public, s-maxage=3600, stale-while-revalidate=86400' : 'public, s-maxage=30');
+    return res.json(cached.value);
+  }
   // Best-effort warm-instance limit, complemented by CDN caching.
   const ip = String(req.headers?.['x-real-ip'] || req.socket?.remoteAddress || 'unknown').slice(0,100);
   const window = requests.get(ip);
@@ -42,20 +45,23 @@ export default async function handler(req, res) {
     res.setHeader('Retry-After', '60');
     return res.status(429).json({ error: 'Please try again in a minute.' });
   }
+  requests.delete(ip);
   if (requests.size >= 1000) requests.delete(requests.keys().next().value);
   requests.set(ip, { until: window?.until > now ? window.until : now + 60000, count: window?.until > now ? window.count + 1 : 1 });
   if (!pending.has(key) && pending.size >= 30) return res.status(503).json({ error: 'Lyrics service busy. Please retry.' });
-  // The playing video's captions are fetched alongside, to check the lyric timing.
-  if (!pending.has(key)) pending.set(key, withAlignment(fetchLyrics(track), videoId ? videoCaptions(videoId).catch(() => null) : null));
+  // The playing video's captions are fetched once and shared for alignment + fallback.
+  const captionsPromise = videoId ? videoCaptions(videoId).catch(() => null) : Promise.resolve(null);
+  if (!pending.has(key)) pending.set(key, Promise.all([withAlignment(fetchLyrics(track), captionsPromise), captionsPromise]));
   try {
-    let value = (await pending.get(key)) || empty;
-    if ((!value || !value.lines || !value.lines.length) && videoId) {
-      const caps = await videoCaptions(videoId).catch(() => null);
+    const [aligned, caps] = await pending.get(key);
+    let value = aligned || empty;
+    if ((!value || !value.lines || !value.lines.length) && caps) {
       const fromCaps = captionsToLyrics(caps);
       if (fromCaps?.lines?.length) {
         value = fromCaps;
       }
     }
+    cache.delete(key);
     if (cache.size >= 200) cache.delete(cache.keys().next().value);
     cache.set(key, { value, until: now + (value.lines.length ? 3600000 : 30000) });
     res.setHeader('Cache-Control', value.lines.length ? 'public, s-maxage=3600, stale-while-revalidate=86400' : 'public, s-maxage=30');

@@ -81,7 +81,8 @@ export function audioHighlights({ replays, energy, duration } = {}) {
 export function snapToGrid(range, grid) {
   const period = grid?.period;
   if (!Number.isFinite(period) || period < 0.25 || period > 1.5) return range;
-  const start = Number.isFinite(grid.origin) ? grid.origin + Math.round((range.start - grid.origin) / period) * period : range.start;
+  let start = Number.isFinite(grid.origin) ? grid.origin + Math.round((range.start - grid.origin) / period) * period : range.start;
+  while (start < 0) start += period;
   const bar = 4 * period;
   // Round up: the peak releases on the bar line after its last word, never before
   // it; a hair past a line (under 8% of a bar) still ends on that line.

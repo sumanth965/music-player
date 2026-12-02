@@ -70,7 +70,10 @@ export function litArtwork(url, lift) {
           resolve(canvas.toDataURL('image/png'));
         } catch { resolve(null); }
       };
-      image.onerror = () => resolve(null);
+      image.onerror = () => {
+        cache.delete(key);
+        resolve(null);
+      };
       image.src = url;
     }));
     while (cache.size > 24) cache.delete(cache.keys().next().value);

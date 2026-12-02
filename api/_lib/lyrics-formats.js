@@ -47,7 +47,10 @@ function finish(lines, source, duration = 0, meta = null) {
   const valid = stripCredits(lines.filter(line => typeof line.text === 'string' && line.text.trim() && Number.isFinite(line.time) && line.time >= 0 && line.time <= 86400).sort((a,b) => a.time-b.time), meta).slice(0,2000);
   valid.forEach((line,index) => {
     line.text = line.text.trim().slice(0,4000);
-    if (!Number.isFinite(line.end) || line.end <= line.time) line.end = Math.max(line.time, valid[index+1]?.time ?? duration);
+    if (!Number.isFinite(line.end) || line.end <= line.time) {
+      const nextTime = valid[index + 1]?.time;
+      line.end = Math.max(line.time, nextTime ?? (duration > 0 ? duration : line.time + 3.5));
+    }
     if (line.words) {
       line.words = line.words.filter(word => typeof word.text === 'string' && Number.isFinite(word.start) && Number.isFinite(word.end) && word.start >= line.time && word.end >= word.start && word.end <= 86400).slice(0,1000);
       if (!line.words.length) delete line.words;
@@ -57,8 +60,13 @@ function finish(lines, source, duration = 0, meta = null) {
 }
 export function parseTtml(xml, source, duration, meta) {
   if (typeof xml !== 'string' || xml.length > MAX_TEXT || /<!DOCTYPE|<!ENTITY/i.test(xml)) return null;
-  const parser = new XMLParser({ preserveOrder: true, ignoreAttributes: false, trimValues: false, processEntities: false, parseTagValue: false });
-  const tree = parser.parse(xml);
+  let tree;
+  try {
+    const parser = new XMLParser({ preserveOrder: true, ignoreAttributes: false, trimValues: false, processEntities: false, parseTagValue: false });
+    tree = parser.parse(xml);
+  } catch {
+    return null;
+  }
   const lines = [];
   function walk(nodes, depth = 0, line = null, word = null) {
     if (depth > 32 || !Array.isArray(nodes)) return;
@@ -153,7 +161,7 @@ export function parseKrc(text, source, duration, meta) {
     const words = [...head[3].matchAll(/<(\d+),(\d+),\d+>([^<]*)/g)].slice(0, 1000)
       .map(([, offset, span, word]) => ({ text: word, start: start + Number(offset) / 1000, end: start + (Number(offset) + Number(span)) / 1000 }))
       .filter(word => word.text);
-    const plain = words.length ? words.map(word => word.text).join('') : head[3];
+    const plain = words.length ? words.map(word => word.text).join('') : head[3].replace(/<\d+,\d+,\d+>/g, '');
     lines.push({ time: start, end: start + length, text: plain, ...(words.length ? { words } : {}) });
   }
   return finish(lines, source, duration, meta);

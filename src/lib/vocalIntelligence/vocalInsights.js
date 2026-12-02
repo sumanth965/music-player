@@ -38,12 +38,14 @@ export function generateCoachInsights(sessions = [], vocalRange = null) {
     const diff = newestAcc - oldestAcc;
 
     if (diff >= 5) {
+      const oldestDate = recentThree[2].date ? recentThree[2].date.slice(5, 10) : 'earlier take';
+      const newestDate = recentThree[0].date ? recentThree[0].date.slice(5, 10) : 'latest take';
       insights.push({
         id: 'insight-acc-growth',
         type: 'positive',
         headline: `Intonation Up +${diff}% Across Recent Takes`,
         message: 'Your pitch centering is showing measurable improvement across your last three singing sessions.',
-        evidence: `Rose from ${oldestAcc}% on ${recentThree[2].date?.slice(5, 10)} to ${newestAcc}% on ${recentThree[0].date?.slice(5, 10)}.`,
+        evidence: `Rose from ${oldestAcc}% on ${oldestDate} to ${newestAcc}% on ${newestDate}.`,
       });
     } else if (diff <= -8) {
       insights.push({
@@ -100,7 +102,17 @@ export function generateCoachInsights(sessions = [], vocalRange = null) {
       type: 'info',
       headline: 'Consistency Recommendation',
       message: 'Aim for 10 minutes of vocal warm-ups 3–4 days a week to build lasting pitch muscle memory.',
-      evidence: `${sessionsThisWeek} session logged this week.`,
+      evidence: `${sessionsThisWeek} ${sessionsThisWeek === 1 ? 'session' : 'sessions'} logged this week.`,
+    });
+  }
+
+  if (insights.length === 0) {
+    insights.push({
+      id: 'insight-steady',
+      type: 'info',
+      headline: 'Steady Intonation Baseline',
+      message: 'Your recent vocal takes are consistent. Try pushing a harder song phrase or calibrating your range to unlock deeper register feedback.',
+      evidence: `Analyzed ${sessions.length} recorded practice sessions on this device.`,
     });
   }
 

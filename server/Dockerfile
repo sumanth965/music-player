@@ -9,11 +9,12 @@ WORKDIR /app
 # Skip Chromium download — puppeteer is an optional lazy fallback in scraper.ts
 ENV PUPPETEER_SKIP_DOWNLOAD=true
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev
+RUN npm ci
 
 COPY tsconfig.json ./
 COPY src ./src
+RUN npm run build && npm prune --omit=dev
 
 ENV NODE_ENV=production
 EXPOSE 3001
-CMD ["npx", "tsx", "src/index.ts"]
+CMD ["node", "dist/index.js"]

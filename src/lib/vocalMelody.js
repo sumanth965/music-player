@@ -63,7 +63,7 @@ export function scaleDegreeToMidi(degree, rootMidi = 60, pentatonic = true) {
  * @param {number} [options.rootMidi=60] - Base root MIDI note
  * @returns {number} Target MIDI note for line/phrase anchor
  */
-export function getLineMelodyTarget(line, lineIndex = 0, totalLines = 1, options = {}) {
+export function getLineMelodyTarget(line, lineIndex = 0, _totalLines = 1, options = {}) {
   if (!line) return 60;
 
   // 1. Explicit pitch metadata from song/karaoke source
@@ -126,8 +126,8 @@ export function getWordMelodyTargets(line, lineIndex = 0, options = {}) {
 
     return {
       word: w.text || w.word || '',
-      time: w.time,
-      endTime: w.endTime,
+      time: w.time ?? w.start,
+      endTime: w.endTime ?? w.end,
       midi: lineTarget + inflection,
     };
   });

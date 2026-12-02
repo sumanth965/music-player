@@ -1,6 +1,8 @@
 import express, { Request, Response } from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import axios from 'axios';
 import { exec } from 'child_process';
 import { promisify } from 'util';
@@ -18,11 +20,18 @@ import {
 
 const execAsync = promisify(exec);
 
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
 dotenv.config();
+dotenv.config({ path: path.resolve(__dirname, '../.env') });
+dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
 const app = express();
 const PORT = process.env.PORT || 3001;
 const videoSearchCache = new Map<string, { value: any; expiresAt: number }>();
+
+const MAX_VIDEO_CACHE = 500;
 
 const readCache = (key: string) => {
   const cached = videoSearchCache.get(key);
@@ -31,10 +40,17 @@ const readCache = (key: string) => {
     videoSearchCache.delete(key);
     return null;
   }
+  videoSearchCache.delete(key);
+  videoSearchCache.set(key, cached);
   return cached.value;
 };
 
 const writeCache = (key: string, value: any, ttlMs = 1000 * 60 * 30) => {
+  videoSearchCache.delete(key);
+  if (videoSearchCache.size >= MAX_VIDEO_CACHE) {
+    const oldest = videoSearchCache.keys().next().value;
+    if (oldest !== undefined) videoSearchCache.delete(oldest);
+  }
   videoSearchCache.set(key, { value, expiresAt: Date.now() + ttlMs });
 };
 
@@ -65,9 +81,11 @@ const videoQueriesFor = (artist: string, title: string) => {
 };
 
 const cleanMatchText = (value: string) => value
+  .normalize('NFKD')
+  .replace(/[\u0300-\u036f]/g, '')
   .toLowerCase()
   .replace(/&/g, ' and ')
-  .replace(/[^a-z0-9 ]/g, ' ')
+  .replace(/[^\p{L}\p{N} ]/gu, ' ')
   .replace(/\s+/g, ' ')
   .trim();
 
@@ -305,16 +323,16 @@ app.use(
         return callback(null, true);
       }
       // Allow Render static site domains (*.onrender.com)
-      if (/\.onrender\.com$/.test(origin)) {
+      if (/^https:\/\/[a-z0-9-]+\.onrender\.com$/i.test(origin)) {
         return callback(null, true);
       }
       // Allow local development
-      if (/^http:\/\/localhost(:\d+)?$/.test(origin)) {
+      if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
         return callback(null, true);
       }
       return callback(null, false);
     },
-    credentials: true,
+    credentials: allowedOrigins !== '*',
     methods: ['GET', 'POST', 'HEAD', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'Range'],
     exposedHeaders: ['Content-Range', 'Accept-Ranges', 'Content-Length'],
@@ -336,7 +354,23 @@ app.get('/api/mood', handleMood);
 app.get('/api/tempo', handleTempo);
 
 // ─── Secure AI Whisper Audio Transcription ────────────────────────────────────
-app.post('/api/transcribe', upload.single('file'), handleTranscribe);
+app.post(
+  '/api/transcribe',
+  (req: Request, res: Response, next: express.NextFunction) => {
+    upload.single('file')(req, res, (err: any) => {
+      if (err) {
+        if (err.code === 'LIMIT_FILE_SIZE') {
+          return res.status(413).json({
+            error: 'Audio file exceeds 25MB limit. Please downsample or trim before transcribing.',
+          });
+        }
+        return res.status(400).json({ error: err.message || 'Audio upload error.' });
+      }
+      next();
+    });
+  },
+  handleTranscribe
+);
 
 // ─── Root Status & Welcome Page ──────────────────────────────────────────────
 app.get('/', (req: Request, res: Response) => {
@@ -615,14 +649,15 @@ app.get('/api/video/search', async (req: Request, res: Response) => {
       const ranked: Candidate[] = ids
         .filter((id) => !seen.has(id))
         .map((id) => {
-          const vTitle   = titleMap.get(id) || query;
+          const vTitle   = titleMap.get(id) || '';
+          if (!vTitle) return null;
           const vChannel = channelMap.get(id) || '';
           const vDur     = durationMap.get(id) || 0;
           const sc       = scoreVideoCandidate(vTitle, vChannel, vDur, desiredDuration, artist, title);
           const conf     = sc === HARD_REJECT ? 0 : toVideoConfidence(sc, vTitle, vChannel, artist, title, vDur, desiredDuration);
           return { videoId: id, title: vTitle, channel: vChannel, duration: vDur, score: sc, confidence: conf, query };
         })
-        .filter((c) => c.score !== HARD_REJECT && c.confidence >= 0.18)
+        .filter((c): c is Candidate => c !== null && c.score !== HARD_REJECT && c.confidence >= 0.18)
         .sort((a, b) => b.score - a.score)
         .slice(0, 5);
 
@@ -803,37 +838,56 @@ app.get('/api/lyrics/structured', async (req: Request, res: Response) => {
 
 // ─── Legacy: Genius HTML Scraper (backward compat) ───────────────────────────
 app.get('/api/genius/lyrics', async (req: Request, res: Response) => {
-  const artist  = req.query.artist  as string;
-  const title   = req.query.title   as string;
-  const songUrl = req.query.url     as string;
+  const artist  = typeof req.query.artist === 'string' ? req.query.artist.trim() : '';
+  const title   = typeof req.query.title === 'string' ? req.query.title.trim() : '';
+  const songUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
 
   if (artist && title) {
-    const cached = lyricsCache.get(artist, title);
-    if (cached) {
-      return res.json({
-        lyrics: cached.rawText,
-        sections: cached.sections.map(s => s.label),
-        structured: cached.sections,
-      });
+    try {
+      const cached: any = lyricsCache.get(artist, title);
+      if (cached) {
+        const secs = Array.isArray(cached.sections) ? cached.sections : [];
+        return res.json({
+          lyrics: cached.rawText || (Array.isArray(cached.lines) ? cached.lines.map((l: any) => l.text).join('\n') : ''),
+          sections: secs.map((s: any) => s?.label).filter(Boolean),
+          structured: secs,
+        });
+      }
+      const { lyrics } = await scraper.fetchLyrics(artist, title);
+      if (lyrics) {
+        lyricsCache.set(artist, title, lyrics);
+        const secs = Array.isArray(lyrics.sections) ? lyrics.sections : [];
+        return res.json({
+          lyrics: lyrics.rawText,
+          sections: secs.map((s: any) => s?.label).filter(Boolean),
+          structured: secs,
+        });
+      }
+      return res.status(404).json({ error: 'Lyrics not found' });
+    } catch {
+      return res.status(502).json({ error: 'Failed to fetch lyrics' });
     }
-    const { lyrics } = await scraper.fetchLyrics(artist, title);
-    if (lyrics) {
-      lyricsCache.set(artist, title, lyrics);
-      return res.json({
-        lyrics: lyrics.rawText,
-        sections: lyrics.sections.map(s => s.label),
-        structured: lyrics.sections,
-      });
-    }
-    return res.status(404).json({ error: 'Lyrics not found' });
   }
 
   if (!songUrl) return res.status(400).json({ error: 'Missing url or artist+title parameters' });
 
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(songUrl);
+  } catch {
+    return res.status(400).json({ error: 'Invalid url parameter' });
+  }
+  if (
+    parsedUrl.protocol !== 'https:' ||
+    (parsedUrl.hostname !== 'genius.com' && !parsedUrl.hostname.endsWith('.genius.com'))
+  ) {
+    return res.status(400).json({ error: 'URL must be an HTTPS genius.com page' });
+  }
+
   try {
     const axiosLib  = (await import('axios')).default;
     const cheerio   = await import('cheerio');
-    const pageRes   = await axiosLib.get(songUrl, {
+    const pageRes   = await axiosLib.get(parsedUrl.toString(), {
       headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' },
       timeout: 8000,
     });
@@ -923,6 +977,11 @@ async function resolveAudioUrl(videoId: string): Promise<{ url: string; contentT
         : 'audio/webm';
 
     // Cache for 5 hours (YouTube CDN URLs expire after ~6 h)
+    audioUrlCache.delete(videoId);
+    if (audioUrlCache.size >= 200) {
+      const oldest = audioUrlCache.keys().next().value;
+      if (oldest !== undefined) audioUrlCache.delete(oldest);
+    }
     audioUrlCache.set(videoId, { url, contentType, expiresAt: Date.now() + 5 * 60 * 60 * 1000 });
     console.log(`[AUDIO] Resolved ${videoId} → ${contentType}`);
     return { url, contentType };
@@ -966,6 +1025,10 @@ app.get('/api/stream', async (req: Request, res: Response) => {
       timeout: 15000,
     });
 
+    if (upstream.status >= 400) {
+      audioUrlCache.delete(videoId);
+    }
+
     // Copy status + relevant headers
     res.status(upstream.status);
     res.setHeader('Content-Type', String(upstream.headers['content-type'] || audioInfo.contentType));
@@ -974,7 +1037,12 @@ app.get('/api/stream', async (req: Request, res: Response) => {
     if (upstream.headers['content-length']) res.setHeader('Content-Length', String(upstream.headers['content-length']));
     if (upstream.headers['content-range']) res.setHeader('Content-Range', upstream.headers['content-range']);
 
-    // Pipe stream; abort upstream if client disconnects
+    // Pipe stream; abort upstream if client disconnects or stream errors
+    upstream.data.on('error', () => {
+      audioUrlCache.delete(videoId);
+      if (!res.headersSent) res.status(502).end();
+      else res.end();
+    });
     upstream.data.pipe(res);
     req.on('close', () => {
       try { upstream.data.destroy(); } catch { /* ignore */ }

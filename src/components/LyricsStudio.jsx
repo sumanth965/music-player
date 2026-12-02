@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from "react";
+import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import {
   AnimatePresence,
   motion as Motion,
@@ -91,7 +91,7 @@ export default function LyricsStudio({
 
     if (scrollAnimRef.current) scrollAnimRef.current.stop();
     isProgrammaticScroll.current = true;
-    scrollAnimRef.current = animate(box.scrollTop, Math.max(0, targetTop), {
+    const anim = animate(box.scrollTop, Math.max(0, targetTop), {
       duration: 0.8,
       ease: [0.22, 1, 0.36, 1],
       onUpdate: (v) => {
@@ -100,13 +100,19 @@ export default function LyricsStudio({
       },
       onComplete: () => {
         requestAnimationFrame(() => {
-          isProgrammaticScroll.current = false;
+          if (scrollAnimRef.current === anim) {
+            isProgrammaticScroll.current = false;
+          }
         });
       },
     });
+    scrollAnimRef.current = anim;
 
     return () => {
-      if (scrollAnimRef.current) scrollAnimRef.current.stop();
+      anim.stop();
+      if (scrollAnimRef.current === anim) {
+        isProgrammaticScroll.current = false;
+      }
     };
   }, [activeLineIndex, userScrolled, reduce]);
 
@@ -142,6 +148,7 @@ export default function LyricsStudio({
   useEffect(() => {
     const onKeyDown = (e) => {
       if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === "f" || e.key === "F") {
         setIsFocusMode((prev) => !prev);
       } else if (e.key === "Escape") {
@@ -443,8 +450,10 @@ export default function LyricsStudio({
                   title="Click to seek"
                 >
                   <div className="line-content-wrap">
-                    {/* Native or Main Line */}
-                    {(scriptMode === "both" || scriptMode === "native") && (
+                    {/* Native or Main Line (also fallback when romanized text is unavailable) */}
+                    {(scriptMode === "both" ||
+                      scriptMode === "native" ||
+                      (scriptMode === "romanized" && !line.romanized)) && (
                       <div className="line-text native-text">
                         {line.words && line.words.length > 0 ? (
                           line.words.map((word, wIdx) => {

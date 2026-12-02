@@ -40,10 +40,10 @@ export function captionsToLyrics(data) {
     for (const seg of event.segs) {
       const segText = seg?.utf8 || '';
       text += segText;
-      const cleanTokens = tokens(segText);
-      if (cleanTokens.length) {
+      const segWords = segText.trim().split(/\s+/).filter(Boolean);
+      if (segWords.length) {
         const start = (event.tStartMs + (Number.isFinite(seg?.tOffsetMs) ? seg.tOffsetMs : 0)) / 1000;
-        for (const t of cleanTokens) {
+        for (const t of segWords) {
           words.push({ text: t, start: Math.round(start * 100) / 100, end: Math.round((start + 0.35) * 100) / 100 });
         }
       }

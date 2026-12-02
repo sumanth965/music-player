@@ -19,7 +19,14 @@ export default function VocalTakeReview({
 
   const handleDownload = () => {
     if (!recordedBlob) return;
-    const ext = recordedBlob.type?.includes('mp4') ? 'm4a' : 'webm';
+    const type = recordedBlob.type || '';
+    const ext = type.includes('mp4')
+      ? 'm4a'
+      : type.includes('ogg')
+      ? 'ogg'
+      : type.includes('aac')
+      ? 'aac'
+      : 'webm';
     const filename = getTakeFilename(songTitle, ext);
 
     const a = document.createElement('a');

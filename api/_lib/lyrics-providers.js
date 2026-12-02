@@ -12,6 +12,7 @@ async function get(url, signal, json = true, extraHeaders = {}) {
   const response = await fetch(url, { signal, redirect: 'error', headers: { Accept: json ? 'application/json' : 'application/ttml+xml, application/xml, text/xml', 'User-Agent': 'SwarPlayer/1.0', ...extraHeaders } });
   if (!response.ok) throw new Error(`Lyrics upstream ${response.status}`);
   if (Number(response.headers.get('content-length')) > 500000) throw new Error('Lyrics response too large');
+  if (!response.body) throw new Error('Empty lyrics response');
   const reader = response.body.getReader();
   const chunks = [];
   let size = 0;
@@ -95,7 +96,7 @@ async function lrclibSearch(track, signal) {
         return aDur - bDur;
       });
     if (titleCandidates[0]) return parseTrack(titleCandidates[0], 'LRCLib', track.duration, track);
-  } catch {}
+  } catch { /* ignore fallback search error */ }
   return null;
 }
 
@@ -139,6 +140,7 @@ export function cleanTrack(track) {
 const rank = result => result?.sync === 'word' ? 3 : result?.sync === 'line' ? 2 : result ? 1 : 0;
 // Resolve on the first genuine word timing; otherwise keep the best fallback.
 function race(track, providers, signal) {
+  if (!providers?.length) return Promise.resolve(null);
   let best = null;
   return new Promise(resolve => {
     let remaining = providers.length;

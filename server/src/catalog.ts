@@ -28,13 +28,16 @@ const fold = (val: any) =>
 const safeHttps = (val: any) => (typeof val === 'string' && val.startsWith('https://') ? val : '');
 
 export const MOODS = [
-  { id: 'chill', label: 'Chill', query: 'chill relaxing acoustic' },
-  { id: 'focus', label: 'Focus', query: 'lofi ambient study' },
-  { id: 'energy', label: 'Energy', query: 'workout high energy dance' },
-  { id: 'feel-good', label: 'Feel-good', query: 'happy uplifting pop' },
-  { id: 'party', label: 'Party', query: 'party club dance' },
-  { id: 'sleep', label: 'Sleep', query: 'sleep peaceful calm' },
-  { id: 'melancholy', label: 'Melancholy', query: 'sad acoustic emotional' },
+  { id: 'sad', label: 'Sad', query: 'sad songs' },
+  { id: 'chill', label: 'Chill', query: 'chill vibes' },
+  { id: 'workout', label: 'Workout', query: 'workout' },
+  { id: 'sleep', label: 'Sleep', query: 'sleep' },
+  { id: 'energize', label: 'Energize', query: 'energy boost' },
+  { id: 'romance', label: 'Romance', query: 'love songs' },
+  { id: 'feel-good', label: 'Feel good', query: 'feel good' },
+  { id: 'party', label: 'Party', query: 'party hits' },
+  { id: 'commute', label: 'Commute', query: 'road trip' },
+  { id: 'focus', label: 'Focus', query: 'focus' },
 ];
 
 const LANGUAGE_NAMES: Record<string, string> = {
@@ -65,7 +68,20 @@ const recommendationCache = new Map<string, { data: any; until: number }>();
 const moodCache = new Map<string, { data: any; until: number }>();
 const tempoCache = new Map<string, { data: any; until: number }>();
 
-const remember = (map: Map<string, any>, key: string, data: any, ttlMs: number) => {
+const readCached = (map: Map<string, { data: any; until: number }>, key: string) => {
+  const entry = map.get(key);
+  if (!entry) return null;
+  if (entry.until <= Date.now()) {
+    map.delete(key);
+    return null;
+  }
+  map.delete(key);
+  map.set(key, entry);
+  return entry.data;
+};
+
+const remember = (map: Map<string, { data: any; until: number }>, key: string, data: any, ttlMs: number) => {
+  map.delete(key);
   if (map.size >= 500) {
     const oldest = map.keys().next().value;
     if (oldest) map.delete(oldest);
@@ -164,18 +180,21 @@ async function itunes(term: string, entity: string, limit: number) {
   return Array.isArray(res.data?.results) ? res.data.results : [];
 }
 
+const VALID_SEARCH_TYPES = new Set(['all', 'songs', 'albums', 'artists', 'videos', 'playlists']);
+
 export async function handleSearch(req: Request, res: Response) {
   const term = String(req.query.term || '').trim();
-  const type = String(req.query.type || 'songs').trim();
+  const rawType = String(req.query.type || 'songs').trim();
+  const type = VALID_SEARCH_TYPES.has(rawType) ? rawType : 'songs';
 
   if (!term || term.length > 200) {
     return res.status(400).json({ error: 'Search term between 1 and 200 characters is required.' });
   }
 
   const cacheKey = `${type}::${term.toLowerCase()}`;
-  const cached = searchCache.get(cacheKey);
-  if (cached && cached.until > Date.now()) {
-    return res.json(cached.data);
+  const cached = readCached(searchCache, cacheKey);
+  if (cached) {
+    return res.json(cached);
   }
 
   try {
@@ -270,8 +289,18 @@ export async function handleSearch(req: Request, res: Response) {
       }
     }
 
-    remember(searchCache, cacheKey, result, 300_000); // 5 min cache
-    res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
+    const hasContent =
+      result.results.length > 0 ||
+      result.albums.length > 0 ||
+      result.artists.length > 0 ||
+      result.videos.length > 0 ||
+      result.playlists.length > 0;
+    if (hasContent) {
+      remember(searchCache, cacheKey, result, 300_000); // 5 min cache
+      res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
+    } else {
+      res.setHeader('Cache-Control', 'no-store');
+    }
     return res.json(result);
   } catch (err: any) {
     console.error('[Catalog Search Error]', err);
@@ -279,19 +308,25 @@ export async function handleSearch(req: Request, res: Response) {
   }
 }
 
+const VALID_COLLECTION: Record<string, RegExp> = {
+  album: /^\d{1,12}$/,
+  artist: /^\d{1,12}$/,
+  playlist: /^[\w-]{2,64}$/,
+};
+
 // ─── Collection Handler ───────────────────────────────────────────────────────
 export async function handleCollection(req: Request, res: Response) {
   const type = String(req.query.type || '');
   const id = String(req.query.id || '');
 
-  if (!type || !id) {
+  if (!type || !VALID_COLLECTION[type] || !VALID_COLLECTION[type].test(id)) {
     return res.status(400).json({ error: 'Valid collection type and id are required.' });
   }
 
   const cacheKey = `${type}::${id}`;
-  const cached = collectionCache.get(cacheKey);
-  if (cached && cached.until > Date.now()) {
-    return res.json(cached.data);
+  const cached = readCached(collectionCache, cacheKey);
+  if (cached) {
+    return res.json(cached);
   }
 
   try {
@@ -358,6 +393,42 @@ export async function handleCollection(req: Request, res: Response) {
       return res.json(out);
     }
 
+    if (type === 'playlist') {
+      const browseId = id.startsWith('VL') ? id : `VL${id}`;
+      const data = await innertube('browse', { browseId }, 8000);
+      const tracks: any[] = [];
+      const seen = new Set<string>();
+      const walk = (node: any) => {
+        if (!node || typeof node !== 'object') return;
+        const pvr = node.playlistVideoRenderer;
+        if (pvr && typeof pvr.videoId === 'string' && /^[\w-]{11}$/.test(pvr.videoId) && !seen.has(pvr.videoId)) {
+          seen.add(pvr.videoId);
+          const thumbs = pvr.thumbnail?.thumbnails || [];
+          const rawArt = thumbs[thumbs.length - 1]?.url || '';
+          tracks.push({
+            id: `yt:${pvr.videoId}`,
+            videoId: pvr.videoId,
+            title: textOf(pvr.title),
+            artist: textOf(pvr.shortBylineText),
+            album: '',
+            artwork: safeHttps(rawArt.startsWith('//') ? `https:${rawArt}` : rawArt),
+            duration: Number(pvr.lengthSeconds) || parseSeconds(textOf(pvr.lengthText)),
+            source: 'video',
+          });
+        }
+        for (const k of Object.keys(node)) walk(node[k]);
+      };
+      walk(data);
+      const out = {
+        title: '',
+        subtitle: `${tracks.length} videos`,
+        artwork: tracks[0]?.artwork || '',
+        tracks,
+      };
+      remember(collectionCache, cacheKey, out, 1_800_000);
+      return res.json(out);
+    }
+
     return res.status(400).json({ error: 'Unsupported collection type.' });
   } catch (err: any) {
     console.error('[Catalog Collection Error]', err);
@@ -375,9 +446,9 @@ export async function handleRecommendations(req: Request, res: Response) {
   }
 
   const cacheKey = `${artist}::${title}`.toLowerCase();
-  const cached = recommendationCache.get(cacheKey);
-  if (cached && cached.until > Date.now()) {
-    return res.json(cached.data);
+  const cached = readCached(recommendationCache, cacheKey);
+  if (cached) {
+    return res.json(cached);
   }
 
   try {
@@ -430,9 +501,9 @@ export async function handleMood(req: Request, res: Response) {
   }
 
   const cacheKey = `${moodId}::${lang}`;
-  const cached = moodCache.get(cacheKey);
-  if (cached && cached.until > Date.now()) {
-    return res.json(cached.data);
+  const cached = readCached(moodCache, cacheKey);
+  if (cached) {
+    return res.json(cached);
   }
 
   try {
@@ -501,9 +572,9 @@ export async function handleTempo(req: Request, res: Response) {
   }
 
   const cacheKey = `${artist}::${title}`.toLowerCase();
-  const cached = tempoCache.get(cacheKey);
-  if (cached && cached.until > Date.now()) {
-    return res.json(cached.data);
+  const cached = readCached(tempoCache, cacheKey);
+  if (cached) {
+    return res.json(cached);
   }
 
   try {
@@ -534,7 +605,11 @@ export async function handleTempo(req: Request, res: Response) {
     }
 
     const out = { bpm, replays: [] };
-    remember(tempoCache, cacheKey, out, 86_400_000); // 24hr cache
+    if (bpm !== null) {
+      remember(tempoCache, cacheKey, out, 86_400_000); // 24hr cache for resolved BPM
+    } else {
+      remember(tempoCache, cacheKey, out, 300_000); // 5min short cache when Deezer has no BPM
+    }
     return res.json(out);
   } catch {
     return res.json({ bpm: null, replays: [] });

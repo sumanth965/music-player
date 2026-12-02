@@ -159,15 +159,6 @@ const snapshot =[
     "previewUrl": "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview221/v4/2c/da/b5/2cdab5c6-04a8-5231-c697-00101e876479/mzaf_5586859405346659517.plus.aac.p.m4a"
   },
   {
-    "trackId": 1640410315,
-    "trackName": "Overdose",
-    "artistName": "natori",
-    "collectionName": "Overdose - Single",
-    "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/Music112/v4/63/fb/14/63fb149b-4b27-ac16-3029-e815083e16e2/196925612890.jpg/100x100bb.jpg",
-    "trackTimeMillis": 197094,
-    "previewUrl": "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/0a/8c/19/0a8c196b-5257-d55a-5f69-723ce7fe2355/mzaf_794029774251610782.plus.aac.p.m4a"
-  },
-  {
     "trackId": 1293230534,
     "trackName": "How Long",
     "artistName": "Charlie Puth",
@@ -258,12 +249,12 @@ export async function getMoodTracks(mood, signal, { lang } = {}) {
         remember(moodCache, key, tracks);
       } else {
         const fallback = (FALLBACK_MOOD_TRACKS[mood] || []).map(normalizeTrack);
-        remember(moodCache, key, fallback.length > 0 ? fallback : tracks);
+        return rankForTaste(fallback.length > 0 ? fallback : tracks);
       }
     } catch (err) {
       if (err.name === 'AbortError') throw err;
       const fallback = (FALLBACK_MOOD_TRACKS[mood] || []).map(normalizeTrack);
-      remember(moodCache, key, fallback);
+      return rankForTaste(fallback);
     }
   }
   return rankForTaste(moodCache.get(key) || []);

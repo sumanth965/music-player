@@ -511,3 +511,10 @@ test('comprehensive track compatibility scoring provides realistic grades and ex
   assert.ok(['C', 'D'].includes(divergent.grade));
   assert.equal(divergent.tempo.matched, false);
 });
+
+test('adaptiveBlend clamps zero or negative vocal outro spans cleanly to MIN_BLEND', async () => {
+  const { adaptiveBlend, MIN_BLEND } = await import('./dj.js');
+  assert.equal(adaptiveBlend({ outroSpan: 0, introSpan: 20 }, 16), MIN_BLEND);
+  assert.equal(adaptiveBlend({ outroSpan: -2, introSpan: 20 }, 16), MIN_BLEND);
+  assert.equal(adaptiveBlend({ outroSpan: 10, introSpan: 12 }, 16), 10);
+});

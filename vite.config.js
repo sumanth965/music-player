@@ -1,42 +1,51 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import babel from "@rolldown/plugin-babel";
 import { fileURLToPath } from "node:url";
 
 // https://vite.dev/config/
-export default defineConfig({
-  plugins: [
-    react(),
-    // The compiler memoizes every component: a song change or a sheet no longer
-    // re-renders the lyrics, the page behind the player or anything else unchanged.
-    babel({ presets: [reactCompilerPreset()] }),
-    {
-      name: "swar-local-api",
-      configureServer: installApi,
-      configurePreviewServer: installApi,
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode || "development", process.cwd(), "");
+  for (const [k, v] of Object.entries(env)) {
+    if (process.env[k] === undefined) {
+      process.env[k] = v;
+    }
+  }
+
+  return {
+    plugins: [
+      react(),
+      // The compiler memoizes every component: a song change or a sheet no longer
+      // re-renders the lyrics, the page behind the player or anything else unchanged.
+      babel({ presets: [reactCompilerPreset()] }),
+      {
+        name: "swar-local-api",
+        configureServer: installApi,
+        configurePreviewServer: installApi,
+      },
+    ],
+    resolve: {
+      alias: { "@shared": fileURLToPath(new URL("./shared", import.meta.url)) },
     },
-  ],
-  resolve: {
-    alias: { "@shared": fileURLToPath(new URL("./shared", import.meta.url)) },
-  },
-  // Libraries that rarely change get their own long-lived files: after a deploy a
-  // returning listener downloads only the app's own code again (the service worker
-  // keeps the rest), and the browser fetches the pieces in parallel.
-  build: {
-    rolldownOptions: {
-      output: {
-        advancedChunks: {
-          groups: [
-            { name: "react", test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
-            { name: "motion", test: /node_modules[\\/](framer-motion|motion-dom|motion-utils)[\\/]/ },
-            // Lenis loads after first paint, in its own chunk.
-            { name: "lenis", test: /node_modules[\\/]lenis[\\/]/ },
-            { name: "vendor", test: /node_modules[\\/]/ },
-          ],
+    // Libraries that rarely change get their own long-lived files: after a deploy a
+    // returning listener downloads only the app's own code again (the service worker
+    // keeps the rest), and the browser fetches the pieces in parallel.
+    build: {
+      rolldownOptions: {
+        output: {
+          advancedChunks: {
+            groups: [
+              { name: "react", test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
+              { name: "motion", test: /node_modules[\\/](framer-motion|motion-dom|motion-utils)[\\/]/ },
+              // Lenis loads after first paint, in its own chunk.
+              { name: "lenis", test: /node_modules[\\/]lenis[\\/]/ },
+              { name: "vendor", test: /node_modules[\\/]/ },
+            ],
+          },
         },
       },
     },
-  },
+  };
 });
 
 function installApi(server) {
@@ -46,11 +55,15 @@ function installApi(server) {
       "/api/search": "./api/search.js",
       "/api/video/search": "./api/video/search.js",
       "/api/lyrics/structured": "./api/lyrics/structured.js",
+      "/api/genius/search": "./api/genius/search.js",
+      "/api/genius/lyrics": "./api/genius/lyrics.js",
       "/api/health": "./api/health.js",
+      "/api/status": "./api/status.js",
       "/api/recommendations": "./api/recommendations.js",
       "/api/tempo": "./api/tempo.js",
       "/api/collection": "./api/collection.js",
       "/api/mood": "./api/mood.js",
+      "/api/transcribe": "./api/transcribe.js",
     };
     if (!routes[url.pathname]) return next();
     req.query = Object.fromEntries(url.searchParams);

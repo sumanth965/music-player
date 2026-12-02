@@ -103,3 +103,8 @@ test('file type identification works', () => {
   assert.equal(getBaseName('folder/my-track.flac'), 'my-track');
   assert.equal(getExtension('song.OPUS'), 'opus');
 });
+
+test('cleanTitleArtifacts preserves numbered song titles like 21 Guns', () => {
+  assert.equal(cleanTitleArtifacts('21 Guns'), '21 Guns');
+  assert.equal(cleanTitleArtifacts('22 (Official Audio)'), '22');
+});

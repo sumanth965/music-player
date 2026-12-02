@@ -103,7 +103,10 @@ export function generateRecommendations(sessions = [], vocalRange = null) {
       exerciseType: 'warmup',
       title: 'Siren Slide (Upper Register Smoothing)',
       reason: 'Your upper-register accuracy is lower than your mid-register singing.',
-      evidence: `Upper-register accuracy averaged ${registerStats.high}% vs ${registerStats.mid || 80}% in mid-register.`,
+      evidence:
+        registerStats.mid !== null
+          ? `Upper-register accuracy averaged ${registerStats.high}% vs ${registerStats.mid}% in mid-register.`
+          : `Upper-register accuracy averaged ${registerStats.high}%.`,
       targetDurationMinutes: 3,
       difficultyLevel: 'Gentle',
       objective: 'Smooth head-voice transition and reduce vocal cord tension on higher notes',

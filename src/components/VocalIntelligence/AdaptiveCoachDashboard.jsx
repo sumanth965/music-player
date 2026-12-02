@@ -26,7 +26,6 @@ export default function AdaptiveCoachDashboard({
 }) {
   const {
     loading,
-    sessions,
     vocalRange,
     dailyPlan,
     weakSections,
@@ -53,7 +52,7 @@ export default function AdaptiveCoachDashboard({
     if (!task) return;
     if (task.category === 'warmup') {
       if (onStartWarmup) onStartWarmup(task.actionPayload?.drillId, task.actionPayload?.rootKey);
-    } else if (task.category === 'looper') {
+    } else if (task.category === 'looper' || task.category === 'review') {
       if (onOpenLooper) onOpenLooper(task.actionPayload?.lineIndex, task.actionPayload?.songTitle);
     } else if (task.category === 'game') {
       if (onOpenSingAlong) onOpenSingAlong();
@@ -108,7 +107,7 @@ export default function AdaptiveCoachDashboard({
           <h3 className="plan-title">{dailyPlan?.title || 'Daily Practice Routine'}</h3>
 
           <div className="plan-tasks-list">
-            {dailyPlan?.tasks.map((task) => (
+            {(dailyPlan?.tasks || []).map((task) => (
               <div
                 key={task.id}
                 className={`plan-task-item ${task.completed ? 'is-completed' : ''}`}
@@ -255,10 +254,16 @@ export default function AdaptiveCoachDashboard({
           <span className="stat-num">{progress.avgAccuracy}%</span>
           <span className="stat-lbl">Average Pitch Accuracy</span>
         </div>
-        <div className="stat-pill">
+        <button
+          type="button"
+          className="stat-pill"
+          onClick={() => onOpenVocalRange && onOpenVocalRange()}
+          title="Open Vocal Range Finder"
+          style={{ cursor: onOpenVocalRange ? 'pointer' : undefined, border: 'none', textAlign: 'inherit' }}
+        >
           <span className="stat-num">{vocalRange?.classification || 'Calibrate'}</span>
           <span className="stat-lbl">Vocal Range</span>
-        </div>
+        </button>
         <div className="stat-pill">
           <span className="stat-num">{progress.maxStreak}</span>
           <span className="stat-lbl">Peak Combo Streak</span>

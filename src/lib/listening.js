@@ -1,6 +1,7 @@
 const KEY = 'swar-listening';
 const DAY = 86400000;
 const identity = track => `${track.artist}|${track.title}`.normalize('NFKD').toLowerCase();
+const normArtist = value => String(value || '').normalize('NFKD').toLowerCase();
 // A compact snapshot lets history seed radio and home without another lookup.
 const snapshot = track => ({ id: String(track.id), title: track.title, artist: track.artist, album: track.album || '', artwork: track.artwork || '', duration: track.duration || 0, genre: track.genre, videoId: track.videoId });
 
@@ -24,12 +25,12 @@ export function recordListening(track, seconds, duration) {
   if (!track?.artist || track.localUrl || !Number.isFinite(seconds) || seconds < 5) return;
   const ratio = duration > 0 ? Math.min(1, seconds / duration) : Math.min(1, seconds / 180);
   const affinity = ratio >= .65 ? 2 : seconds < 30 ? -1 : 0.5;
-  append({ key: identity(track), artist: track.artist.toLowerCase(), affinity, at: Date.now(), type: 'play', recommended: track.recommended === true, track: snapshot(track) });
+  append({ key: identity(track), artist: normArtist(track.artist), affinity, at: Date.now(), type: 'play', recommended: track.recommended === true, track: snapshot(track) });
 }
 
 export function recordLike(track) {
   if (!track?.artist || track.localUrl) return;
-  append({ key: identity(track), artist: track.artist.toLowerCase(), affinity: 3, at: Date.now(), type: 'like', track: snapshot(track) });
+  append({ key: identity(track), artist: normArtist(track.artist), affinity: 3, at: Date.now(), type: 'like', track: snapshot(track) });
 }
 
 // Keep following the current song, unless the listener keeps skipping what radio
@@ -51,10 +52,11 @@ export function tasteFilter(tracks) {
   const net = new Map();
   const recent = new Set();
   for (const item of history) {
-    if (now - item.at < 14 * DAY) net.set(item.artist, (net.get(item.artist) || 0) + item.affinity);
+    const artistKey = normArtist(item.artist);
+    if (now - item.at < 14 * DAY) net.set(artistKey, (net.get(artistKey) || 0) + item.affinity);
     if (item.type !== 'like' && now - item.at < 3 * 3600000) recent.add(item.key);
   }
-  return tracks.filter(track => (net.get(track.artist?.toLowerCase()) ?? 0) > -2 && !recent.has(identity(track)));
+  return tracks.filter(track => track && (net.get(normArtist(track.artist)) ?? 0) > -2 && !recent.has(identity(track)));
 }
 
 // Distinct artists the listener enjoys most (recency-weighted), newest song of each.
@@ -99,9 +101,11 @@ export function rankForTaste(tracks) {
   const history = readHistory();
   const now = Date.now();
   const score = (track, index) => {
+    if (!track) return -Infinity;
     let value = -index * POSITION + (track.lyricsAvailable === true ? LYRICS : 0);
+    const artistKey = normArtist(track.artist);
     for (const item of history) {
-      if (item.artist !== track.artist?.toLowerCase()) continue;
+      if (normArtist(item.artist) !== artistKey) continue;
       const recency = Math.max(0, 1 - (now - item.at) / (30 * DAY));
       value += Math.max(-2, Math.min(3, item.affinity)) * recency * TASTE;
       if (item.key === identity(track) && now - item.at < DAY) value -= 4;
@@ -109,7 +113,7 @@ export function rankForTaste(tracks) {
     return value;
   };
   // Reorder only related candidates; never introduce unrelated taste matches.
-  return tracks.map((track, index) => ({ track, score: score(track, index), index }))
+  return tracks.filter(Boolean).map((track, index) => ({ track, score: score(track, index), index }))
     .sort((a, b) => b.score - a.score || a.index - b.index).map(item => item.track);
 }
 

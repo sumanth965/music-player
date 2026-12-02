@@ -15,23 +15,27 @@ function load(storage) {
   } catch { return []; }
 }
 
-export function readOffset(track, storage = globalThis.localStorage) {
-  if (!track || !storage) return null;
-  return load(storage).find(([id]) => id === idOf(track))?.[1] ?? null;
+export function readOffset(track, storage) {
+  try {
+    const store = storage ?? globalThis.localStorage;
+    if (!track || !store) return null;
+    return load(store).find(([id]) => id === idOf(track))?.[1] ?? null;
+  } catch { return null; }
 }
 
-export function clearOffset(track, storage = globalThis.localStorage) {
+export function clearOffset(track, storage) {
   saveOffset(track, null, storage);
 }
 
-export function saveOffset(track, offset, storage = globalThis.localStorage) {
-  if (!track || !storage) return;
+export function saveOffset(track, offset, storage) {
   try {
+    const store = storage ?? globalThis.localStorage;
+    if (!track || !store) return;
     const id = idOf(track);
-    const list = load(storage).filter(([entry]) => entry !== id);
+    const list = load(store).filter(([entry]) => entry !== id);
     if (Number.isFinite(offset)) list.push([id, Math.round(offset * 100) / 100]);
     const serialized = JSON.stringify(list.slice(-LIMIT));
-    storage.setItem(KEY, serialized);
+    store.setItem(KEY, serialized);
   } catch { /* Storage can be unavailable; the offset still applies for this play. */ }
 }
 

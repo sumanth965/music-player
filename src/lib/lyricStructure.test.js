@@ -78,3 +78,17 @@ test('interpolateMissingWords estimates syllable-proportional word intervals for
   assert.equal(parsed[0].words[0].start, 10);
   assert.ok(parsed[0].words[4].end <= 12.5);
 });
+
+test('parseWordLyrics falls back to plainLyrics when lines array is empty and expands multi-timestamp LRC', () => {
+  const fromObject = parseWordLyrics({ lines: [], plainLyrics: 'First line\nSecond line' });
+  assert.equal(fromObject.length, 2);
+  assert.equal(fromObject[0].text, 'First line');
+  assert.equal(fromObject[1].text, 'Second line');
+
+  const multiLrc = `[ti:Test]\n[00:10.00][00:25.00]Repeated hook line`;
+  const expanded = parseWordLyrics(multiLrc);
+  assert.equal(expanded.length, 2);
+  assert.equal(expanded[0].time, 10);
+  assert.equal(expanded[1].time, 25);
+  assert.equal(expanded[0].text, 'Repeated hook line');
+});

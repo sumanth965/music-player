@@ -55,7 +55,8 @@ export function identifyWeakSections(sessions = [], options = {}) {
   const lineStatsMap = new Map();
 
   for (const session of reliableSessions) {
-    const songKey = (session.songTitle || 'Unknown').trim();
+    const songDisplay = (session.songTitle || 'Unknown').trim();
+    const songKey = songDisplay.toLowerCase();
     const artist = session.artist || '';
 
     for (const line of session.lineScores) {
@@ -64,7 +65,7 @@ export function identifyWeakSections(sessions = [], options = {}) {
       const key = `${songKey}:::${line.lineIndex}`;
       if (!lineStatsMap.has(key)) {
         lineStatsMap.set(key, {
-          songTitle: songKey,
+          songTitle: songDisplay,
           artist,
           lineIndex: line.lineIndex,
           text: line.text || `Line ${line.lineIndex + 1}`,
@@ -77,7 +78,7 @@ export function identifyWeakSections(sessions = [], options = {}) {
 
       const stat = lineStatsMap.get(key);
       stat.attempts += 1;
-      const cents = typeof line.centsDiff === 'number' ? line.centsDiff : 50;
+      const cents = Number.isFinite(line.centsDiff) ? Math.abs(line.centsDiff) : 50;
       stat.totalCentsDiff += cents;
 
       if (line.status === 'miss' || cents > 65) {
@@ -151,22 +152,30 @@ export function analyzeRegisterAccuracy(sessions = [], vocalRange = null) {
   let midAccSum = 0, midCount = 0;
   let highAccSum = 0, highCount = 0;
 
+  const hasRange =
+    Number.isFinite(vocalRange?.minMidi) &&
+    Number.isFinite(vocalRange?.maxMidi) &&
+    vocalRange.maxMidi > vocalRange.minMidi + 6;
+  const lowCutoff = hasRange
+    ? Math.round(vocalRange.minMidi + (vocalRange.maxMidi - vocalRange.minMidi) * 0.33)
+    : 55;
+  const highCutoff = hasRange
+    ? Math.round(vocalRange.minMidi + (vocalRange.maxMidi - vocalRange.minMidi) * 0.67)
+    : 67;
+
   for (const session of sessions) {
+    if ((session.validSampleRatio ?? 1.0) < MIN_SIGNAL_RATIO) continue;
     if (!Array.isArray(session.lineScores)) continue;
 
     for (const line of session.lineScores) {
-      if (typeof line.centsDiff !== 'number') continue;
-      const accuracy = Math.max(0, 100 - line.centsDiff);
-      const target = typeof line.targetMidi === 'number' ? line.targetMidi : 60;
+      if (!Number.isFinite(line.centsDiff)) continue;
+      const accuracy = Math.max(0, 100 - Math.abs(line.centsDiff));
+      const target = Number.isFinite(line.targetMidi) ? line.targetMidi : 60;
 
-      // Group registers by MIDI:
-      // Low: < 55 (below G3)
-      // Mid: 55 to 67 (G3 to G4)
-      // High: > 67 (above G4)
-      if (target < 55) {
+      if (target < lowCutoff) {
         lowAccSum += accuracy;
         lowCount++;
-      } else if (target <= 67) {
+      } else if (target <= highCutoff) {
         midAccSum += accuracy;
         midCount++;
       } else {

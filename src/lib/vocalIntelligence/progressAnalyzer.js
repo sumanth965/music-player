@@ -44,14 +44,20 @@ export function analyzeVocalProgress(sessions = [], vocalRange = null) {
   let bestGrade = 'D';
 
   // Chronological array for trend lines (oldest to newest)
-  const chronological = [...sessions].reverse();
+  const chronological = [...sessions].sort(
+    (a, b) => new Date(a.date || 0).getTime() - new Date(b.date || 0).getTime()
+  );
   const accuracyTrend = [];
 
   for (const session of sessions) {
     const sessionDate = new Date(session.date || Date.now());
     const isThisWeek = sessionDate >= oneWeekAgo;
 
-    const duration = session.durationSeconds || (session.exerciseType === 'warmup' ? 180 : 210);
+    const duration = Number.isFinite(session.durationSeconds)
+      ? session.durationSeconds
+      : session.exerciseType === 'warmup'
+      ? 180
+      : 210;
     totalDurationSec += duration;
 
     if (isThisWeek) {
@@ -63,7 +69,7 @@ export function analyzeVocalProgress(sessions = [], vocalRange = null) {
       warmupsCompleted += 1;
     }
 
-    const acc = typeof session.pitchAccuracy === 'number' ? session.pitchAccuracy : 75;
+    const acc = Number.isFinite(session.pitchAccuracy) ? session.pitchAccuracy : 75;
     accuracySum += acc;
 
     if ((session.maxStreak || 0) > maxStreak) {
@@ -87,7 +93,7 @@ export function analyzeVocalProgress(sessions = [], vocalRange = null) {
   for (const s of chronological.slice(-10)) {
     accuracyTrend.push({
       date: (s.date || '').slice(5, 10), // MM-DD
-      accuracy: typeof s.pitchAccuracy === 'number' ? s.pitchAccuracy : 75,
+      accuracy: Number.isFinite(s.pitchAccuracy) ? s.pitchAccuracy : 75,
       song: s.songTitle || 'Session',
     });
   }

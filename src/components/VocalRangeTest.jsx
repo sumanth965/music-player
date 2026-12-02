@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Mic,
   Award,
@@ -19,24 +19,42 @@ const CLASSIFICATIONS = [
   { name: 'Soprano', range: 'C4 – C6', min: 60, max: 84, desc: 'Highest female vocal range; bright and agile.' },
 ];
 
-export default function VocalRangeTest({ onClose }) {
+export default function VocalRangeTest({ onClose: _onClose }) {
   const [step, setStep] = useState('intro'); // 'intro' | 'lowest' | 'highest' | 'complete'
   const [lowestNote, setLowestNote] = useState(null);
   const [highestNote, setHighestNote] = useState(null);
+  const [classification, setClassification] = useState(CLASSIFICATIONS[1]);
   const [livePitch, setLivePitch] = useState(null);
   const [isListening, setIsListening] = useState(false);
+  const [micError, setMicError] = useState('');
 
   const trackerRef = useRef(null);
+  const mountedRef = useRef(true);
+  const sessionRef = useRef(0);
   const candidateMinRef = useRef(999);
   const candidateMaxRef = useRef(0);
 
-  const startListening = async (mode) => {
+  const stopListening = useCallback(() => {
+    sessionRef.current += 1;
+    if (trackerRef.current) {
+      trackerRef.current.stop();
+      trackerRef.current = null;
+    }
+    setIsListening(false);
+    setLivePitch(null);
+  }, []);
+
+  const startListening = useCallback(async (mode) => {
+    stopListening();
+    const sessionId = ++sessionRef.current;
+    setMicError('');
     setIsListening(true);
     setLivePitch(null);
 
     try {
       const tracker = new PitchTracker({
         onPitch: (details) => {
+          if (!mountedRef.current || sessionRef.current !== sessionId) return;
           if (!details || details.midi <= 0) return;
           setLivePitch(details);
 
@@ -57,21 +75,18 @@ export default function VocalRangeTest({ onClose }) {
       });
 
       await tracker.start();
+      if (!mountedRef.current || sessionRef.current !== sessionId) {
+        tracker.stop();
+        return;
+      }
       trackerRef.current = tracker;
     } catch (err) {
+      if (!mountedRef.current || sessionRef.current !== sessionId) return;
       console.warn('[VocalRangeTest] Mic start failed:', err);
+      setMicError('Microphone permission is required to detect your vocal range.');
       setIsListening(false);
     }
-  };
-
-  const stopListening = () => {
-    if (trackerRef.current) {
-      trackerRef.current.stop();
-      trackerRef.current = null;
-    }
-    setIsListening(false);
-    setLivePitch(null);
-  };
+  }, [stopListening]);
 
   const handleNextFromLowest = () => {
     stopListening();
@@ -79,16 +94,28 @@ export default function VocalRangeTest({ onClose }) {
       setLowestNote({ fullName: 'C3', midi: 48 });
     }
     setStep('highest');
+    startListening('highest');
   };
 
   const handleFinishHighest = () => {
     stopListening();
+    const resolvedLowest = lowestNote || { fullName: 'C3', midi: 48 };
+    const resolvedHighest = highestNote || { fullName: 'G4', midi: 67 };
     if (!highestNote) {
-      setHighestNote({ fullName: 'G4', midi: 67 });
+      setHighestNote(resolvedHighest);
     }
 
-    const minM = lowestNote ? lowestNote.midi : 48;
-    const maxM = highestNote ? highestNote.midi : 67;
+    const rawMin = resolvedLowest.midi;
+    const rawMax = resolvedHighest.midi;
+    const swapped = rawMin > rawMax;
+    const minNoteObj = swapped ? resolvedHighest : resolvedLowest;
+    const maxNoteObj = swapped ? resolvedLowest : resolvedHighest;
+    if (swapped) {
+      setLowestNote(minNoteObj);
+      setHighestNote(maxNoteObj);
+    }
+    const minM = minNoteObj.midi;
+    const maxM = maxNoteObj.midi;
 
     // Determine voice type
     const midPoint = (minM + maxM) / 2;
@@ -102,10 +129,11 @@ export default function VocalRangeTest({ onClose }) {
         bestMatch = c;
       }
     }
+    setClassification(bestMatch);
 
     const profile = {
-      minNote: lowestNote ? lowestNote.fullName : 'C3',
-      maxNote: highestNote ? highestNote.fullName : 'G4',
+      minNote: minNoteObj.fullName || 'C3',
+      maxNote: maxNoteObj.fullName || 'G4',
       minMidi: minM,
       maxMidi: maxM,
       semitones: Math.max(0, maxM - minM),
@@ -115,14 +143,20 @@ export default function VocalRangeTest({ onClose }) {
 
     try {
       localStorage.setItem('swar_vocal_range', JSON.stringify(profile));
-    } catch {}
+    } catch {
+      /* ignore storage errors */
+    }
 
     setStep('complete');
   };
 
   useEffect(() => {
-    return () => stopListening();
-  }, []);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stopListening();
+    };
+  }, [stopListening]);
 
   const minM = lowestNote ? lowestNote.midi : 48;
   const maxM = highestNote ? highestNote.midi : 67;
@@ -181,7 +215,22 @@ export default function VocalRangeTest({ onClose }) {
             <strong>{lowestNote ? `${lowestNote.fullName} (${Math.round(lowestNote.pitch)} Hz)` : 'Sing to detect'}</strong>
           </div>
 
+          {micError && (
+            <div className="game-alert-banner">
+              <span>{micError}</span>
+            </div>
+          )}
+
           <div className="step-actions">
+            {!isListening && (
+              <button
+                className="range-secondary-btn"
+                onClick={() => startListening('lowest')}
+              >
+                <RotateCcw size={15} />
+                <span>Restart Mic</span>
+              </button>
+            )}
             <button
               className="range-primary-btn"
               onClick={handleNextFromLowest}
@@ -260,7 +309,7 @@ export default function VocalRangeTest({ onClose }) {
 
           <div className="classification-pill">
             <Activity size={16} />
-            <span>Voice Category: <strong>{CLASSIFICATIONS[1].name}</strong> ({CLASSIFICATIONS[1].range})</span>
+            <span>Voice Category: <strong>{classification.name}</strong> ({classification.range})</span>
           </div>
 
           <p className="results-advice">

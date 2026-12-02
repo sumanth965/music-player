@@ -10,7 +10,7 @@ import {
   ChevronRight,
   Zap,
 } from 'lucide-react';
-import { PitchTracker, evaluatePitchAccuracy } from '../lib/pitchTracker';
+import { PitchTracker, evaluatePitchAccuracy, midiToNoteDetails } from '../lib/pitchTracker';
 import { ROOT_MIDI_MAP } from '../lib/vocalMelody';
 import { savePracticeSession } from '../lib/storage/practiceDb';
 
@@ -45,23 +45,42 @@ const DRILL_TYPES = [
   },
 ];
 
-export default function VocalWarmups({ onClose }) {
-  const [selectedDrill, setSelectedDrill] = useState(DRILL_TYPES[0]);
-  const [selectedRoot, setSelectedRoot] = useState('C');
+export default function VocalWarmups({ initialDrillId, initialRootKey, onClose: _onClose }) {
+  const [selectedDrill, setSelectedDrill] = useState(
+    () => DRILL_TYPES.find((d) => d.id === initialDrillId) || DRILL_TYPES[0]
+  );
+  const [selectedRoot, setSelectedRoot] = useState(
+    () => (initialRootKey && ROOT_MIDI_MAP[initialRootKey] ? initialRootKey : 'C')
+  );
   const [isRunning, setIsRunning] = useState(false);
   const [currentStep, setCurrentStep] = useState(0);
   const [userPitch, setUserPitch] = useState(null);
   const [hitScore, setHitScore] = useState(0);
   const [totalAttempts, setTotalAttempts] = useState(0);
+  const [micError, setMicError] = useState('');
 
   const trackerRef = useRef(null);
   const audioContextRef = useRef(null);
   const stepTimerRef = useRef(null);
-  const isRunningRef = useRef(isRunning);
-  isRunningRef.current = isRunning;
+  const isRunningRef = useRef(false);
+  const mountedRef = useRef(true);
+  const drillSessionRef = useRef(0);
+  const drillStartTimeRef = useRef(0);
+  const hitScoreRef = useRef(0);
+  const totalAttemptsRef = useRef(0);
+  const selectedDrillRef = useRef(selectedDrill);
+  const selectedRootRef = useRef(selectedRoot);
 
   const rootMidi = ROOT_MIDI_MAP[selectedRoot] || 60;
   const currentTargetMidi = rootMidi + (selectedDrill.intervals[currentStep] || 0);
+  const targetMidiRef = useRef(currentTargetMidi);
+
+  useEffect(() => {
+    isRunningRef.current = isRunning;
+    targetMidiRef.current = currentTargetMidi;
+    selectedDrillRef.current = selectedDrill;
+    selectedRootRef.current = selectedRoot;
+  }, [isRunning, currentTargetMidi, selectedDrill, selectedRoot]);
 
   // Play a soft reference pitch using Web Audio Oscillator
   const playReferenceTone = useCallback((midi) => {
@@ -98,49 +117,19 @@ export default function VocalWarmups({ onClose }) {
   const advanceStep = useCallback(() => {
     if (!isRunningRef.current) return;
     setCurrentStep((prev) => {
-      const next = (prev + 1) % selectedDrill.intervals.length;
-      const target = rootMidi + selectedDrill.intervals[next];
+      const drill = selectedDrillRef.current;
+      const rMidi = ROOT_MIDI_MAP[selectedRootRef.current] || 60;
+      const next = (prev + 1) % drill.intervals.length;
+      const target = rMidi + drill.intervals[next];
+      targetMidiRef.current = target;
       playReferenceTone(target);
       return next;
     });
-  }, [playReferenceTone, rootMidi, selectedDrill]);
+  }, [playReferenceTone]);
 
-  // Start Drill
-  const startDrill = async () => {
-    setIsRunning(true);
-    setHitScore(0);
-    setTotalAttempts(0);
-    setCurrentStep(0);
-
-    playReferenceTone(rootMidi + selectedDrill.intervals[0]);
-
-    // Start pitch tracking
-    try {
-      const tracker = new PitchTracker({
-        onPitch: (details) => {
-          if (!isRunningRef.current) return;
-          setUserPitch(details);
-
-          if (details.midi > 0) {
-            const res = evaluatePitchAccuracy(details.midi, currentTargetMidi);
-            if (res.rating !== 'miss') {
-              setHitScore((s) => s + 1);
-            }
-            setTotalAttempts((t) => t + 1);
-          }
-        },
-      });
-      await tracker.start();
-      trackerRef.current = tracker;
-    } catch (err) {
-      console.warn('[VocalWarmups] Mic start failed:', err);
-    }
-
-    if (stepTimerRef.current) clearInterval(stepTimerRef.current);
-    stepTimerRef.current = setInterval(advanceStep, 1400); // 1.4s per scale note
-  };
-
-  const stopDrill = () => {
+  const stopDrill = useCallback(() => {
+    drillSessionRef.current += 1;
+    isRunningRef.current = false;
     setIsRunning(false);
     if (stepTimerRef.current) {
       clearInterval(stepTimerRef.current);
@@ -152,34 +141,100 @@ export default function VocalWarmups({ onClose }) {
     }
     setUserPitch(null);
 
+    const attempts = totalAttemptsRef.current;
+    const hits = hitScoreRef.current;
+    const drill = selectedDrillRef.current;
+    const rootKey = selectedRootRef.current;
+
     // Persist completed drill session to practice database
-    if (totalAttempts >= 3) {
-      const finalAcc = totalAttempts > 0 ? Math.min(100, Math.round((hitScore / totalAttempts) * 100)) : 0;
+    if (attempts >= 3) {
+      const finalAcc = Math.min(100, Math.round((hits / attempts) * 100));
+      const elapsedSec = drillStartTimeRef.current
+        ? Math.max(1, Math.round((Date.now() - drillStartTimeRef.current) / 1000))
+        : 10;
       savePracticeSession({
-        songTitle: `Warm-Up: ${selectedDrill.name}`,
-        artist: `Root ${selectedRoot}`,
+        songTitle: `Warm-Up: ${drill.name}`,
+        artist: `Root ${rootKey}`,
         score: finalAcc,
         grade: finalAcc >= 85 ? 'S' : finalAcc >= 75 ? 'A' : finalAcc >= 65 ? 'B' : 'C',
         pitchAccuracy: finalAcc,
-        maxStreak: hitScore,
+        maxStreak: hits,
         exerciseType: 'warmup',
-        drillId: selectedDrill.id,
-        drillName: selectedDrill.name,
-        rootKey: selectedRoot,
-        durationSeconds: Math.round(totalAttempts * 1.4),
+        drillId: drill.id,
+        drillName: drill.name,
+        rootKey,
+        durationSeconds: elapsedSec,
         validSampleRatio: 0.95,
       }).catch(() => {});
     }
+    totalAttemptsRef.current = 0;
+    hitScoreRef.current = 0;
+  }, []);
+
+  // Start Drill
+  const startDrill = async () => {
+    stopDrill();
+    const sessionId = ++drillSessionRef.current;
+    setMicError('');
+    isRunningRef.current = true;
+    setIsRunning(true);
+    setHitScore(0);
+    setTotalAttempts(0);
+    hitScoreRef.current = 0;
+    totalAttemptsRef.current = 0;
+    drillStartTimeRef.current = Date.now();
+    setCurrentStep(0);
+
+    const firstTarget = rootMidi + selectedDrill.intervals[0];
+    targetMidiRef.current = firstTarget;
+    playReferenceTone(firstTarget);
+
+    // Start pitch tracking
+    try {
+      const tracker = new PitchTracker({
+        onPitch: (details) => {
+          if (!isRunningRef.current || !mountedRef.current || drillSessionRef.current !== sessionId) return;
+          setUserPitch(details);
+
+          if (details.midi > 0) {
+            const res = evaluatePitchAccuracy(details.midi, targetMidiRef.current);
+            if (res.rating !== 'miss') {
+              hitScoreRef.current += 1;
+              setHitScore(hitScoreRef.current);
+            }
+            totalAttemptsRef.current += 1;
+            setTotalAttempts(totalAttemptsRef.current);
+          }
+        },
+      });
+      await tracker.start();
+      if (!mountedRef.current || !isRunningRef.current || drillSessionRef.current !== sessionId) {
+        tracker.stop();
+        return;
+      }
+      trackerRef.current = tracker;
+    } catch (err) {
+      if (!mountedRef.current || drillSessionRef.current !== sessionId) return;
+      console.warn('[VocalWarmups] Mic start failed:', err);
+      setMicError('Microphone access is needed for live pitch feedback.');
+      stopDrill();
+      return;
+    }
+
+    if (stepTimerRef.current) clearInterval(stepTimerRef.current);
+    stepTimerRef.current = setInterval(advanceStep, 1400); // 1.4s per scale note
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       stopDrill();
       if (audioContextRef.current && audioContextRef.current.state !== 'closed') {
         audioContextRef.current.close().catch(() => {});
       }
     };
-  }, []);
+  }, [stopDrill]);
 
   const accuracyPct = totalAttempts > 0 ? Math.min(100, Math.round((hitScore / totalAttempts) * 100)) : 0;
 
@@ -247,9 +302,15 @@ export default function VocalWarmups({ onClose }) {
         </div>
 
         {/* Syllable Progression Track */}
+        {micError && (
+          <div className="game-alert-banner">
+            <span>{micError}</span>
+          </div>
+        )}
         <div className="syllable-track">
           {selectedDrill.syllables.map((syl, idx) => {
             const isCurrent = idx === currentStep;
+            const noteLabel = midiToNoteDetails(rootMidi + (selectedDrill.intervals[idx] || 0)).fullName;
             return (
               <div
                 key={idx}
@@ -259,7 +320,7 @@ export default function VocalWarmups({ onClose }) {
                   {syl}
                 </span>
                 <span className="bubble-midi">
-                  {selectedRoot}
+                  {noteLabel}
                 </span>
               </div>
             );
@@ -272,7 +333,9 @@ export default function VocalWarmups({ onClose }) {
             <span className="meter-label">Live Vocal Feedback</span>
             <div className="meter-pitch-display">
               <span className="detected-note">{userPitch ? userPitch.fullName : '–'}</span>
-              <span className="target-note">Target: {selectedDrill.syllables[currentStep]}</span>
+              <span className="target-note">
+                Target: {selectedDrill.syllables[currentStep]} ({midiToNoteDetails(currentTargetMidi).fullName})
+              </span>
             </div>
           </div>
 

@@ -41,6 +41,7 @@ function pinkNoise(context) {
 
 // Schedules the sweep on `context`, starting now. Returns a stop function.
 export function playSweep(context, { seconds, volume = 1, beatSeconds = null }) {
+  if (!context || !(seconds > 0)) return () => {};
   const now = context.currentTime;
   const total = seconds * (1 + SWEEP_TAIL);
   const points = 96;
@@ -77,15 +78,20 @@ export function playSweep(context, { seconds, volume = 1, beatSeconds = null }) 
   subGain.gain.exponentialRampToValueAtTime(.0005, drop + 2.8);
   sub.connect(subGain).connect(out);
   source.start(now); sub.start(now);
-  const end = now + total + 3;
-  source.stop(end); sub.stop(end);
   let stopped = false;
-  source.onended = () => out.disconnect();
+  const endTimer = setTimeout(() => {
+    if (stopped) return;
+    try { source.stop(); sub.stop(); } catch { /* already stopped */ }
+  }, Math.ceil((total + 3) * 1000));
+  source.onended = () => { clearTimeout(endTimer); out.disconnect(); };
   return () => {
     if (stopped) return;
     stopped = true;
+    clearTimeout(endTimer);
     const at = context.currentTime;
     out.gain.cancelScheduledValues(at); out.gain.setTargetAtTime(0, at, .08);
-    try { source.stop(at + .5); sub.stop(at + .5); } catch { /* already stopped */ }
+    setTimeout(() => {
+      try { source.stop(); sub.stop(); } catch { /* already stopped */ }
+    }, 500);
   };
 }

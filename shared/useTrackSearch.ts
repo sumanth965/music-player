@@ -1,4 +1,4 @@
-﻿import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 
 // Lightweight, standalone iTunes-only search for surfaces that don't need the
 // app's full dual-source scoring/dedup pipeline (that logic lives inline in
@@ -43,7 +43,13 @@ export function useTrackSearch(debounceMs = 180): UseTrackSearchReturn {
   useEffect(() => {
     if (debRef.current) clearTimeout(debRef.current);
     const q = query.trim();
-    if (q.length < 2) { setSuggestions([]); setIsSearching(false); return; }
+    if (q.length < 2) {
+      abortRef.current?.abort();
+      abortRef.current = null;
+      setSuggestions([]);
+      setIsSearching(false);
+      return;
+    }
 
     setIsSearching(true);
     debRef.current = setTimeout(async () => {
@@ -55,16 +61,26 @@ export function useTrackSearch(debounceMs = 180): UseTrackSearchReturn {
           `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=8`,
           { signal: controller.signal },
         );
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        setSuggestions(Array.isArray(data.results) ? data.results.map(mapHit) : []);
+        if (abortRef.current === controller) {
+          setSuggestions(Array.isArray(data.results) ? data.results.map(mapHit) : []);
+        }
       } catch (error: any) {
-        if (error?.name !== 'AbortError') setSuggestions([]);
+        if (error?.name !== 'AbortError' && abortRef.current === controller) {
+          setSuggestions([]);
+        }
       } finally {
-        setIsSearching(false);
+        if (abortRef.current === controller) {
+          setIsSearching(false);
+        }
       }
     }, debounceMs);
 
-    return () => { if (debRef.current) clearTimeout(debRef.current); };
+    return () => {
+      if (debRef.current) clearTimeout(debRef.current);
+      abortRef.current?.abort();
+    };
   }, [query, debounceMs]);
 
   return { query, setQuery, suggestions, isSearching };

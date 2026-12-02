@@ -347,12 +347,12 @@ async function collectCandidates(query) {
   try {
     const viaApi = await innertubeSearch(query);
     if (viaApi.length) return viaApi;
-  } catch {}
+  } catch { /* fallback to HTML scrape */ }
   try {
     const html = await fetchYouTubeHtml(query);
     const fromHtml = html ? candidatesFromHtml(html) : [];
     if (fromHtml.length) return fromHtml;
-  } catch {}
+  } catch { /* fallback to searchYouTube helper */ }
   try {
     const viaYt = await searchYouTube(query, 'videos');
     if (viaYt?.videos?.length) {
@@ -363,7 +363,7 @@ async function collectCandidates(query) {
         duration: v.duration || 0,
       }));
     }
-  } catch {}
+  } catch { /* ignore search failure */ }
   return [];
 }
 
@@ -409,9 +409,9 @@ export default async function handler(req, res) {
       rawPool.push(...candidates.filter((c) => c.videoId && !seen.has(c.videoId)).map((c) => ({ ...c, query: queries[qi] })));
 
       const ranked = candidates
-        .filter((c) => c.videoId && !seen.has(c.videoId))
+        .filter((c) => c.videoId && !seen.has(c.videoId) && c.title)
         .map((c) => {
-          const vTitle = c.title || queries[qi];
+          const vTitle = c.title;
           const vChannel = c.channel || '';
           const vDur = c.duration || 0;
           const sc = scoreVideoCandidate(vTitle, vChannel, vDur, desiredDuration, artist, title, variant);
@@ -446,18 +446,6 @@ export default async function handler(req, res) {
     if (!deduped.length) {
       const relaxed = pickCandidate(rawPool, { artist, title, duration: desiredDuration, variant }, { relaxed: true });
       if (relaxed) deduped.push(relaxed);
-      else if (rawPool.length) {
-        const fallback = rawPool[0];
-        deduped.push({
-          videoId: fallback.videoId,
-          title: fallback.title,
-          channel: fallback.channel,
-          duration: fallback.duration,
-          score: 100,
-          confidence: 0.5,
-          query: fallback.query || queries[0],
-        });
-      }
     }
     const best = deduped[0];
     if (best?.videoId) {

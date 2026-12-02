@@ -19,8 +19,10 @@ export class LyricsCache {
   /** Normalize cache key from artist + title */
   static key(artist: string, title: string): string {
     return `${artist}|${title}`
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
       .toLowerCase()
-      .replace(/[^a-z0-9|]/g, '')
+      .replace(/[^\p{L}\p{N}|]/gu, '')
       .trim();
   }
 
@@ -43,6 +45,7 @@ export class LyricsCache {
 
   set(artist: string, title: string, value: StructuredLyrics): void {
     const key = LyricsCache.key(artist, title);
+    this.store.delete(key);
 
     // Evict oldest if at capacity
     if (this.store.size >= this.maxEntries) {

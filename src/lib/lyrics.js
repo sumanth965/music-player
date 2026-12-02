@@ -31,19 +31,20 @@ function compareLyricLines(a, b) {
 
   if (!normA || !normB) return 0;
   if (normA === normB) return 1;
-  if (normA.includes(normB) || normB.includes(normA)) return 0.93;
+  if (Math.min(normA.length, normB.length) >= 4 && (normA.includes(normB) || normB.includes(normA))) return 0.93;
 
   const tokensA = tokenizeLyric(normA);
   const tokensB = tokenizeLyric(normB);
   if (!tokensA.length || !tokensB.length) return 0;
 
+  const setA = new Set(tokensA);
   const setB = new Set(tokensB);
   let shared = 0;
-  for (const token of tokensA) {
+  for (const token of setA) {
     if (setB.has(token)) shared++;
   }
 
-  const overlap = shared / Math.max(tokensA.length, tokensB.length);
+  const overlap = shared / Math.max(setA.size, setB.size);
 
   const prefixA = tokensA.slice(0, 3).join(' ');
   const prefixB = tokensB.slice(0, 3).join(' ');
@@ -56,7 +57,7 @@ function mergeRanges(ranges, mergeGap = 1.8) {
   if (!ranges.length) return [];
 
   const sorted = [...ranges].sort((a, b) => a.start - b.start);
-  const merged = [sorted[0]];
+  const merged = [{ ...sorted[0] }];
 
   for (let i = 1; i < sorted.length; i++) {
     const current = sorted[i];
@@ -87,6 +88,7 @@ export function getLineEndTime(line, nextLine) {
 }
 
 export function findActiveLyricIndex(lyrics, time) {
+  if (!lyrics?.length) return -1;
   let low = 0;
   let high = lyrics.length - 1;
   let result = -1;
@@ -127,7 +129,7 @@ export function mapSectionsToLyricLinesDetailed(syncedLyrics, structuredSections
 
   const sectionLines = [];
   for (const section of structuredSections) {
-    for (const line of section.content) {
+    for (const line of section?.content || []) {
       sectionLines.push({
         text: normalizeLyricText(line),
         type: section.type || 'unknown',
@@ -299,9 +301,14 @@ export function detectChorusRanges(lyrics) {
     const kept = trimLeadIn(group, sections);
     const start = kept[0];
     const end = kept.at(-1);
+    const lineEnd = getLineEndTime(lyrics[end], lyrics[end + 1]);
+    const nextStart = lyrics[end + 1]?.time;
+    const paddedEnd = nextStart && !lyrics[end]?.words?.length
+      ? Math.min(lineEnd + 0.05, nextStart - 0.05)
+      : lineEnd + 0.2;
     return {
       start: Math.max(0, lyrics[start].time - 0.05),
-      end: getLineEndTime(lyrics[end], lyrics[end + 1]) + 0.2,
+      end: paddedEnd,
     };
   });
 

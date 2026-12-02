@@ -179,21 +179,30 @@ function cleanLyrics(raw: string): string {
 }
 
 function decodeEscapedGeniusString(value: string): string {
-  return value
-    .replace(/\\n/g, '\n')
-    .replace(/\\r/g, '\r')
-    .replace(/\\t/g, '\t')
-    .replace(/\\"/g, '"')
-    .replace(/\\'/g, "'")
-    .replace(/\\\//g, '/')
-    .replace(/\\\\/g, '\\')
-    .replace(/\\u003C/g, '<')
-    .replace(/\\u003E/g, '>')
-    .replace(/\\u0026/g, '&')
-    .replace(/\\u2019/g, '’')
-    .replace(/\\u2018/g, '‘')
-    .replace(/\\u201C/g, '“')
-    .replace(/\\u201D/g, '”');
+  const escapes: Record<string, string> = {
+    '\\': '\\',
+    n: '\n',
+    r: '\r',
+    t: '\t',
+    '"': '"',
+    "'": "'",
+    '/': '/',
+    u003C: '<',
+    u003c: '<',
+    u003E: '>',
+    u003e: '>',
+    u0026: '&',
+    u2019: '’',
+    u2018: '‘',
+    u201C: '“',
+    u201c: '“',
+    u201D: '”',
+    u201d: '”',
+  };
+  return value.replace(
+    /\\(\\|n|r|t|"|'|\/|u(?:003[cCeE]|0026|201[89cCdD]))/g,
+    (_, seq: string) => escapes[seq] ?? _
+  );
 }
 
 function htmlFragmentToLyricsText(fragment: string): string {
@@ -226,7 +235,13 @@ function extractPreloadedStateLyrics(html: string): string | null {
 }
 
 // ─── Normalize for matching ─────────────────────────────────────────────────
-const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9 ]/g, '').trim();
+const norm = (s: string) =>
+  s
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N} ]/gu, '')
+    .trim();
 
 const searchScore = (query: string, item: any) => {
   const q = norm(query);
@@ -969,6 +984,7 @@ export class ScraperCoordinator {
    */
   async fetchLyrics(artist: string, title: string): Promise<ScraperResult> {
     let rawText: string | null = null;
+    let plainFallback: StructuredLyrics | null = null;
     let source: StructuredLyrics['source'] = 'genius-cheerio';
     let syncedLrc: string | undefined;
 
@@ -981,17 +997,14 @@ export class ScraperCoordinator {
       const hasSynced = !!(lrcEarly.syncedLrc || lrcEarly.richSyncJson);
       console.log(`[SCRAPER] Layer 0 → LRCLib: ${lrcEarly.rawText.length} chars${hasSynced ? ' (synced! ✓)' : ' (plain only)'}`);
       if (hasSynced) return { lyrics: lrcEarly };
-      // Plain lyrics only: store as fallback, try Genius for section/chorus data
-      rawText = lrcEarly.rawText;
-      source = 'lrclib';
+      // Plain lyrics only: store as fallback, try Genius/Musixmatch for sections or timestamps
+      plainFallback = lrcEarly;
     }
 
     // ─── Layer 1: GeniusLyrics-API RapidAPI (pre-scraped, fastest) ────
-    if (!rawText) {
-      console.log(`[SCRAPER] Layer 1: GeniusLyrics-API for "${artist} - ${title}"`);
-    }
-    const rapidRawText = rawText ? null : await fetchLyricsGeniusRapidAPI(artist, title);
-    if (!rawText && rapidRawText && rapidRawText.length > 20) {
+    console.log(`[SCRAPER] Layer 1: GeniusLyrics-API for "${artist} - ${title}"`);
+    const rapidRawText = await fetchLyricsGeniusRapidAPI(artist, title);
+    if (rapidRawText && rapidRawText.length > 20) {
       rawText = rapidRawText;
       source = 'genius-rapidapi';
       console.log(`[SCRAPER] Layer 1 → GeniusLyrics-API: ${rawText.length} chars`);
@@ -1101,7 +1114,11 @@ export class ScraperCoordinator {
       };
     }
 
-    // ─── Layer 5: LRCLib (Final Fallback) ────────────────────────────
+    // ─── Layer 5: LRCLib plain fallback ───────────────────────────────
+    if (plainFallback) {
+      console.log(`[SCRAPER] Layer 5 → Using Layer 0 plain LRCLib fallback (${plainFallback.rawText.length} chars)`);
+      return { lyrics: plainFallback };
+    }
     console.log(`[SCRAPER] Layer 5: LRCLib fallback`);
     const lrcResult = await searchLRCLib(artist, title);
     if (lrcResult) {

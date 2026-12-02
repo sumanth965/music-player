@@ -10,6 +10,7 @@ class PitchProcessor extends AudioWorkletProcessor {
     this.sampleRate = options?.processorOptions?.sampleRate || 44100;
     this.bufferSize = 2048;
     this.buffer = new Float32Array(this.bufferSize);
+    this.linearBuffer = new Float32Array(this.bufferSize);
     this.bufferIndex = 0;
     this.frameSkip = 0;
   }
@@ -71,7 +72,7 @@ class PitchProcessor extends AudioWorkletProcessor {
     // Process roughly every 4 blocks (512 samples ~= 11.6ms at 44.1kHz)
     if (this.frameSkip >= 4) {
       this.frameSkip = 0;
-      const linear = new Float32Array(this.bufferSize);
+      const linear = this.linearBuffer;
       for (let i = 0; i < this.bufferSize; i++) {
         linear[i] = this.buffer[(this.bufferIndex + i) % this.bufferSize];
       }

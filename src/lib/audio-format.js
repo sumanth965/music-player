@@ -36,7 +36,8 @@ export function probeBytes(bytes, name = '') {
     const fmt = indexOf(bytes, 'fmt ', 12);
     if (fmt < 0 || fmt + 24 > bytes.length) return { codec: 'WAV', lossless: true };
     const format = view.getUint16(fmt + 8, true);
-    return { codec: format === 3 ? 'WAV (float)' : 'WAV', lossless: true, sampleRate: view.getUint32(fmt + 12, true), bitDepth: view.getUint16(fmt + 22, true), channels: view.getUint16(fmt + 10, true) };
+    const lossless = format === 1 || format === 3 || format === 0xfffe;
+    return { codec: format === 3 ? 'WAV (float)' : 'WAV', lossless, sampleRate: view.getUint32(fmt + 12, true), bitDepth: view.getUint16(fmt + 22, true), channels: view.getUint16(fmt + 10, true) };
   }
   if (ascii(bytes, 0, 4) === 'FORM' && /^AIF[FC]$/.test(ascii(bytes, 8, 4))) {
     const comm = indexOf(bytes, 'COMM', 12);

@@ -79,7 +79,10 @@ export function midiToNoteDetails(midi) {
  * @returns {{ pitch: number, clarity: number, rms: number } | null}
  */
 export function autoCorrelate(buffer, sampleRate) {
-  const size = buffer.length;
+  const size = buffer?.length || 0;
+  if (size === 0 || !sampleRate) {
+    return { pitch: 0, clarity: 0, rms: 0 };
+  }
   let sumOfSquares = 0;
 
   for (let i = 0; i < size; i++) {
@@ -145,28 +148,45 @@ export class PitchTracker {
     this.audioContext = null;
     this.analyser = null;
     this.workletNode = null;
+    this.muteGainNode = null;
     this.micStream = null;
     this.sourceNode = null;
     this.isRunning = false;
     this.animationFrameId = null;
     this.buffer = null;
+    this._sessionId = 0;
   }
 
   async start() {
     if (this.isRunning) return;
+    const sessionId = ++this._sessionId;
 
     try {
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
       this.audioContext = new AudioContextClass({ latencyHint: 'interactive' });
       this.sampleRate = this.audioContext.sampleRate;
+      if (this.audioContext.state === 'suspended') {
+        await this.audioContext.resume().catch(() => {});
+      }
+      if (sessionId !== this._sessionId) {
+        this.stop();
+        return;
+      }
 
-      this.micStream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: false,
         },
       });
+
+      if (sessionId !== this._sessionId) {
+        stream.getTracks().forEach((track) => track.stop());
+        this.stop();
+        return;
+      }
+      this.micStream = stream;
 
       this.sourceNode = this.audioContext.createMediaStreamSource(this.micStream);
 
@@ -175,6 +195,10 @@ export class PitchTracker {
       if (this.audioContext.audioWorklet) {
         try {
           await this.audioContext.audioWorklet.addModule('/pitch-processor.worklet.js');
+          if (sessionId !== this._sessionId) {
+            this.stop();
+            return;
+          }
           this.workletNode = new AudioWorkletNode(this.audioContext, 'pitch-processor', {
             processorOptions: { sampleRate: this.sampleRate },
           });
@@ -201,13 +225,25 @@ export class PitchTracker {
             }
           };
 
+          // Connect through a zero-gain sink so all browsers pull the audio graph silently
+          this.muteGainNode = this.audioContext.createGain();
+          this.muteGainNode.gain.value = 0;
           this.sourceNode.connect(this.workletNode);
+          this.workletNode.connect(this.muteGainNode);
+          this.muteGainNode.connect(this.audioContext.destination);
           workletReady = true;
         } catch {
           // AudioWorklet load failed (e.g. cross-origin worker restriction or legacy context), fall back
           workletReady = false;
         }
       }
+
+      if (sessionId !== this._sessionId) {
+        this.stop();
+        return;
+      }
+
+      this.isRunning = true;
 
       // Fallback: AnalyserNode + RAF
       if (!workletReady) {
@@ -217,8 +253,6 @@ export class PitchTracker {
         this.buffer = new Float32Array(this.analyser.fftSize);
         this._pollLoop();
       }
-
-      this.isRunning = true;
     } catch (err) {
       this.stop();
       throw err;
@@ -253,6 +287,7 @@ export class PitchTracker {
   }
 
   stop() {
+    this._sessionId++;
     this.isRunning = false;
     if (this.animationFrameId) {
       cancelAnimationFrame(this.animationFrameId);
@@ -268,6 +303,25 @@ export class PitchTracker {
       }
       this.workletNode = null;
     }
+
+    if (this.muteGainNode) {
+      try {
+        this.muteGainNode.disconnect();
+      } catch {
+        /* ignore */
+      }
+      this.muteGainNode = null;
+    }
+
+    if (this.analyser) {
+      try {
+        this.analyser.disconnect();
+      } catch {
+        /* ignore */
+      }
+      this.analyser = null;
+    }
+    this.buffer = null;
 
     if (this.sourceNode) {
       try {
@@ -304,9 +358,9 @@ export function evaluatePitchAccuracy(userMidi, targetMidi) {
   if (!userMidi || !targetMidi) return { rating: 'miss', points: 0, centsDiff: 999 };
 
   // Allow octave equivalence (singing an octave up or down is musically valid)
-  let diffInSemitones = Math.abs(userMidi - targetMidi);
-  while (diffInSemitones >= 6) {
-    diffInSemitones = Math.abs(diffInSemitones - 12);
+  let diffInSemitones = Math.abs(userMidi - targetMidi) % 12;
+  if (diffInSemitones > 6) {
+    diffInSemitones = 12 - diffInSemitones;
   }
 
   const centsDiff = Math.round(diffInSemitones * 100);

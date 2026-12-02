@@ -6,7 +6,7 @@ import { buildApiUrl } from '../lib/api';
 import { fetchWithRetry } from '../lib/fetch-retry';
 import { getSimilarTracks, getTrackAnalysis, getTrackTempo } from '../lib/catalog';
 import { pickSeed, recordListening, tasteFilter } from '../lib/listening';
-import { MAX_BLEND, MIN_BLEND, ONLINE_MAX_BLEND, swapTime, adaptiveBlend, analyzeLocalTempo, beatAlignedEntry, blendCurve, vocalSpans, chooseEntry, equalPower, chooseBend, glideRate, gridRate, nudgePlan, phaseOffset, planOnlineCue, planOnlineEntry, planTransition, quantizeRate, recoverRate, smoothstep, evaluateTrackCompatibility } from '../lib/dj';
+import { MAX_BLEND, MIN_BLEND, ONLINE_MAX_BLEND, TARGET_OVERLAP, swapTime, adaptiveBlend, analyzeLocalTempo, beatAlignedEntry, blendCurve, vocalSpans, chooseEntry, equalPower, chooseBend, glideRate, gridRate, nudgePlan, phaseOffset, planOnlineCue, planOnlineEntry, planTransition, quantizeRate, recoverRate, smoothstep, evaluateTrackCompatibility } from '../lib/dj';
 import { playSweep } from '../lib/sweep';
 import { nextPlayable } from '../lib/queue';
 import { detectLanguage } from '../../shared/language.js';
@@ -238,9 +238,11 @@ export function usePlayer() {
     return () => clearTimeout(timer);
   }, [notice]);
 
-  useEffect(() => { current.current = { track, queue, shuffle, repeat, volume: Math.round(volume * LOUDNESS[loudness]), lyrics }; }, [track, queue, shuffle, repeat, volume, lyrics, loudness]);
+  useEffect(() => { current.current = { track, queue, shuffle, repeat, volume: Math.round(volume * LOUDNESS[loudness]), lyrics, playing }; }, [track, queue, shuffle, repeat, volume, lyrics, loudness, playing]);
   useEffect(() => {
-    const retained = new Set([track, ...queue].filter(Boolean).map(item => item.localUrl));
+    const retained = new Set(
+      [track, ...queue].filter(Boolean).flatMap(item => [item.localUrl, item.artwork]).filter(Boolean)
+    );
     for (const url of localUrls.current) {
       if (retained.has(url)) continue;
       for (const deck of decks.current) {
@@ -492,7 +494,7 @@ export function usePlayer() {
             if (event.target !== player.current || source.current !== 'youtube' || !activeVideo.current || event.target.getVideoData?.().video_id !== activeVideo.current) return;
             // Backgrounded, some browsers pause the embed on their own: playback the
             // listener did not stop resumes (at most every few seconds, never fighting them).
-            if (event.data === 1) { intendsToPlay.current = true; setNeedsTap(false); }
+            if (event.data === 1) { intendsToPlay.current = true; autoSkips.current = 0; setNeedsTap(false); }
             if (event.data === 2 && document.hidden && intendsToPlay.current && performance.now() - backgroundResume.current > 3000) {
               backgroundResume.current = performance.now();
               setTimeout(() => { if (document.hidden && intendsToPlay.current && player.current === event.target) event.target.playVideo(); }, 60);
@@ -529,9 +531,10 @@ export function usePlayer() {
   const fetchLyrics = useCallback((selected, videoId, signal, duration = selected.duration) => fetch(buildApiUrl('/api/lyrics/structured', { artist: selected.artist, title: selected.title, album: selected.album, duration, videoId }), { signal })
     .then(response => response.ok ? response.json() : null)
     .catch(() => null), []);
-  const applyLyrics = useCallback((lyricsData) => {
+  const applyLyrics = useCallback((lyricsData, expectedTrackId = null) => {
     const parsed = typeof lyricsData === 'string' ? parseLrcText(lyricsData) : lyricsData;
     if (!parsed) return;
+    if (expectedTrackId && current.current.track?.id !== expectedTrackId) return;
     setLyrics(parsed);
     setLyricsLoading(false);
     if (current.current.track) {
@@ -543,12 +546,14 @@ export function usePlayer() {
     }
   }, []);
 
-  const transcribeTrackAudio = useCallback(async (trackToTranscribe, force = false) => {
+  const transcribeTrackAudio = useCallback(async (trackToTranscribe, force = false, signal = undefined) => {
     const target = trackToTranscribe || current.current.track;
     if (!target) return null;
     const file = await getAudioFileForTrack(target);
     if (!file) {
-      setNotice('Cannot transcribe: audio file could not be accessed.');
+      if (current.current.track?.id === target.id) {
+        setNotice('Cannot transcribe: audio file could not be accessed.');
+      }
       return null;
     }
 
@@ -556,13 +561,18 @@ export function usePlayer() {
       return target.lyrics;
     }
 
-    setIsTranscribingAudio(true);
-    setTranscriptionStatus('Listening to song audio with AI Whisper...');
-    setNotice('Transcribing song audio into text (Whisper AI)...');
+    if (current.current.track?.id === target.id) {
+      setIsTranscribingAudio(true);
+      setTranscriptionStatus('Listening to song audio with AI Whisper...');
+      setNotice('Transcribing song audio into text (Whisper AI)...');
+    }
 
     try {
       const result = await transcribeSongAudio(file, {
-        onProgress: (status) => setTranscriptionStatus(status),
+        signal,
+        onProgress: (status) => {
+          if (current.current.track?.id === target.id) setTranscriptionStatus(status);
+        },
       });
 
       if (result && result.lines && result.lines.length > 0) {
@@ -577,18 +587,24 @@ export function usePlayer() {
         target.lyrics = lyricObj;
         target.songText = result.transcript;
         target.transcript = result.transcript;
-        applyLyrics(lyricObj);
-        setNotice(`Song audio converted to text (${result.lines.length} lines, ${result.language || 'detected'}).`);
+        if (current.current.track?.id === target.id) {
+          applyLyrics(lyricObj, target.id);
+          setNotice(`Song audio converted to text (${result.lines.length} lines, ${result.language || 'detected'}).`);
+        }
         return lyricObj;
-      } else {
+      } else if (current.current.track?.id === target.id) {
         setNotice('No speech detected in audio file.');
       }
     } catch (err) {
-      console.warn('[usePlayer] Audio transcription error:', err);
-      setNotice(`Audio transcription: ${err.message || 'Failed to transcribe'}`);
+      if (err.name !== 'AbortError' && current.current.track?.id === target.id) {
+        console.warn('[usePlayer] Audio transcription error:', err);
+        setNotice(`Audio transcription: ${err.message || 'Failed to transcribe'}`);
+      }
     } finally {
-      setIsTranscribingAudio(false);
-      setTranscriptionStatus('');
+      if (current.current.track?.id === target.id) {
+        setIsTranscribingAudio(false);
+        setTranscriptionStatus('');
+      }
     }
     return null;
   }, [applyLyrics]);
@@ -613,21 +629,20 @@ export function usePlayer() {
         }
       }
       // If audio file is attached, automatically transcribe song audio into text
-      if (selected.file || selected.localUrl) {
-        setLyricsLoading(true);
-        transcribeTrackAudio(selected)
-          .then((res) => {
-            if (mounted.current && token === generation.current && res) {
-              setLyrics(res);
-            }
-          })
-          .catch(() => {})
-          .finally(() => {
-            if (mounted.current && token === generation.current) {
-              setLyricsLoading(false);
-            }
-          });
-      }
+      setLyricsLoading(true);
+      return transcribeTrackAudio(selected, false, controller?.signal)
+        .then((res) => {
+          if (mounted.current && token === generation.current && res) {
+            setLyrics(res);
+          }
+          return res || null;
+        })
+        .catch(() => null)
+        .finally(() => {
+          if (mounted.current && token === generation.current) {
+            setLyricsLoading(false);
+          }
+        });
     }
 
     const lyricsRequest = selected.lyrics
@@ -737,7 +752,7 @@ export function usePlayer() {
     } else finishHandoff();
     const outgoing = !selected.localUrl && (carried || (source.current === 'youtube' && player.current?.getPlayerState?.() === 1 ? player.current : null));
     audio.current?.pause();
-    if (!outgoing) player.current?.stopVideo?.();
+    if (!outgoing) { stopDuck(); player.current?.stopVideo?.(); }
     else startDuck(outgoing);
     source.current = selected.localUrl ? 'local' : 'youtube';
     current.current.track = selected;
@@ -777,7 +792,6 @@ export function usePlayer() {
           }
           throw new Error(`“${selected.title}” isn’t available to play here. Try another song.`);
         }
-        autoSkips.current = 0;
         // Lyrics are timed for one edit. When the upload that plays is another edit
         // (a music video's intro, a radio or extended cut), ask for timing for its
         // own length; without it, keep the catalogue timing and say which edit it fits.
@@ -937,7 +951,18 @@ export function usePlayer() {
     attemptedMix.current = '';
     setError('');
     try {
-      if (source.current === 'local') { if (audio.current?.paused) { intendsToPlay.current = true; await audio.current.play(); } else { intendsToPlay.current = false; audio.current?.pause(); } }
+      if (source.current === 'local') {
+        if (audio.current?.paused) {
+          intendsToPlay.current = true;
+          if (context.current?.state === 'suspended') {
+            await context.current.resume().catch(() => {});
+          }
+          await audio.current.play();
+        } else {
+          intendsToPlay.current = false;
+          audio.current?.pause();
+        }
+      }
       else if (player.current && activeVideo.current) { if (player.current.getPlayerState() === 1) { intendsToPlay.current = false; player.current.pauseVideo(); } else { intendsToPlay.current = true; player.current.playVideo(); } }
       else if (current.current.track) { intendsToPlay.current = true; await loadTrack(current.current.track); }
     } catch (err) { setError(err.message || 'Playback was blocked. Press play to retry.'); }
@@ -1018,7 +1043,7 @@ export function usePlayer() {
     const deck = decks.current.find(item => item.element === audio.current);
     if (deck?.gain) deck.gain.gain.setValueAtTime(amount / 100, context.current.currentTime);
     else if (audio.current) audio.current.volume = amount / 100;
-    if (!mix.current?.kind?.startsWith('online')) player.current?.setVolume?.(amount);
+    if (mix.current?.stage !== 'mixing' && mix.current?.kind !== 'online-in') player.current?.setVolume?.(amount);
   }, [cancelMix]);
   // A lyric offset set by hand sticks to the song for next time.
   const setLyricsOffset = useCallback(value => {
@@ -1074,7 +1099,17 @@ export function usePlayer() {
       for (let i = 0; i < audioFiles.length && i < tracks.length && mounted.current; i++) {
         try {
           const result = await analyzeLocalTempo(audioFiles[i], graph);
-          if (mounted.current) analysis.current.set(tracks[i].id, result);
+          if (mounted.current) {
+            analysis.current.set(tracks[i].id, result);
+            if (current.current.track?.id === tracks[i].id) {
+              setSongAnalysis({
+                id: tracks[i].id,
+                bpm: result?.intro?.bpm ?? null,
+                grid: result?.intro?.grid ?? null,
+                energy: result?.energy ?? null,
+              });
+            }
+          }
         } catch { /* Unsupported or ambiguous audio keeps a plain crossfade. */ }
       }
     })();
@@ -1450,9 +1485,13 @@ export function usePlayer() {
       const standby = decks.current.find(deck => deck.element !== element);
       if (standby && standby.element.src !== selected.localUrl) { standby.element.preload = 'auto'; standby.element.src = selected.localUrl; standby.element.load(); }
       const ready = Boolean(standby?.element.readyState >= 3);
+      const inAnalysis = analysis.current.get(selected.id);
+      const inLevel = inAnalysis?.levels?.length
+        ? inAnalysis.levels[Math.min(inAnalysis.levels.length - 1, Math.max(0, Math.floor((inAnalysis.introStart || 0) / 0.5)))]
+        : undefined;
       const compatibility = evaluateTrackCompatibility({
         outgoing: { bpm: from?.outro?.bpm, key: state.track?.key, exitLevel: from?.exitLevel, outroSpan: from ? from.duration - from.mixStart : undefined },
-        incoming: { bpm: analysis.current.get(selected.id)?.intro?.bpm, key: selected.key, introLevel: analysis.current.get(selected.id)?.introStart, introSpan: analysis.current.get(selected.id)?.introStart },
+        incoming: { bpm: inAnalysis?.intro?.bpm, key: selected.key, introLevel: inLevel, introSpan: inAnalysis?.introStart },
         blendSeconds: plan.seconds,
       });
       const window = { start: Math.max(0, plan.rampSeconds ? rampStart : start), end: Math.min(element.duration, start + plan.seconds), seconds: plan.seconds, mode: 'local', ready, glide: plan.rampSeconds > 0, compatibility };
@@ -1479,7 +1518,9 @@ export function usePlayer() {
     const tempoA = dj ? tempos.current.get(state.track?.id) : null, tempoB = dj ? tempos.current.get(selected.id) : null;
     // Auto: fit the blend between song A's last sung word and song B's first.
     const timed = lyricsData => (lyricsData?.sync && lyricsData.sync !== 'plain' ? lyricsData.lines : []);
-    const spans = vocalSpans({ duration: length, outLines: timed(state.lyrics), inLines: timed(prepared.current.get(selected.id)?.lyrics), entry: 0 });
+    const nextLyrics = prepared.current.get(selected.id)?.lyrics;
+    const predictedEntry = dj ? planOnlineEntry(nextLyrics?.sync !== 'plain' ? nextLyrics?.lines : [], TARGET_OVERLAP) : 0;
+    const spans = vocalSpans({ duration: length, outLines: timed(state.lyrics), inLines: timed(nextLyrics), entry: predictedEntry });
     const target = blendTarget({ outroSpan: spans.outroSpan - 2.5, introSpan: spans.introSpan }, { online: true, lengths: [length, selected.duration] });
     // Which song carries the tempo change: where the voices are decides (see chooseBend).
     const bend = chooseBend({ outroSpan: spans.outroSpan - 2.5, introSpan: spans.introSpan, seconds: target });
@@ -1489,7 +1530,9 @@ export function usePlayer() {
     // Only glide when this embed actually plays the rates we need: it lists them,
     // or a requested rate read back correctly while priming. Embeds that only take
     // 0.05 steps get the best pair of rates on that grid.
-    const listed = plan.matched && Math.abs(quantizeRate(rates, plan.rate) - plan.rate) <= .01;
+    const listed = plan.matched
+      && Math.abs(quantizeRate(rates, plan.rate) - plan.rate) <= .01
+      && Math.abs(quantizeRate(rates, plan.inRate) - plan.inRate) <= .01;
     const stepped = !listed && rateSupport.current === 'step';
     if (stepped) plan = tempoPlan({ step: RATE_STEP });
     else if (plan.matched && !listed && rateSupport.current !== 'fine') plan = { ...plan, rate: 1, inRate: 1, matched: false, rampSeconds: 0, recoverSeconds: 0, targetBpm: null };
@@ -1527,7 +1570,6 @@ export function usePlayer() {
       // Pre-buffer the next song silently on the standby deck.
       const index = standbyIndex();
       // Song B's entry: past a long instrumental intro when its timed lyrics show one.
-      const nextLyrics = prepared.current.get(selected.id)?.lyrics;
       const entry = dj ? planOnlineEntry(nextLyrics?.sync !== 'plain' ? nextLyrics?.lines : [], cue.seconds) : 0;
       // Learn once which rates this embed really plays, by asking the muted standby.
       const probe = dj && tempoA > 0 && tempoB > 0 && rateSupport.current === 'unknown';
@@ -1585,7 +1627,7 @@ export function usePlayer() {
     decks.current = elements.map(element => ({ element })); audio.current = elements[0];
     const cleanups = elements.map(element => {
       const active = () => source.current === 'local' && audio.current === element;
-      const onPlay = () => { if (active()) { setPlaying(true); setLoading(false); } };
+      const onPlay = () => { if (active()) { autoSkips.current = 0; setPlaying(true); setLoading(false); } };
       const onPause = () => { if (active()) setPlaying(false); };
       const onMetadata = () => { if (active() && Number.isFinite(element.duration)) setDuration(element.duration); };
       const onEnded = () => { if (active()) actions.current.ended?.(); };

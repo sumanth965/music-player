@@ -3,7 +3,7 @@
 
 // Beyond ±8% per song time-stretching becomes audible even with pitch preservation.
 export const MAX_TEMPO_SHIFT = .08;
-const TARGET_OVERLAP = 5;
+export const TARGET_OVERLAP = 5;
 
 // Conservative onset-envelope estimate with sub-frame lag refinement and beat phase.
 export function estimateTempo(samples, sampleRate) {
@@ -135,7 +135,9 @@ export function planTransition(outro, intro, target = TARGET_OVERLAP, { step = 0
   } else if (confident) {
     // Beyond SPLIT_ABOVE neither song bends alone.
     const share = Math.abs(ratio - 1) > SPLIT_ABOVE ? 'split' : bend;
-    matched = Math.abs(ratio - 1) <= (share === 'split' ? 2 * MAX_TEMPO_SHIFT : MAX_TEMPO_SHIFT) + 1e-9;
+    matched = share === 'split'
+      ? Math.max(Math.abs(Math.sqrt(ratio) - 1), Math.abs(1 / Math.sqrt(ratio) - 1)) <= MAX_TEMPO_SHIFT + 1e-9
+      : Math.abs(ratio - 1) <= MAX_TEMPO_SHIFT + 1e-9;
     if (matched) {
       rate = share === 'split' ? Math.sqrt(ratio) : share === 'outgoing' ? ratio : 1;
       inRate = share === 'split' ? 1 / Math.sqrt(ratio) : share === 'incoming' ? 1 / ratio : 1;
@@ -250,7 +252,7 @@ export function planOnlineCue(duration, lines = [], seconds = TARGET_OVERLAP) {
   const natural = Math.max(0, duration - seconds - 1.5);
   let lastVocal = -Infinity;
   for (const line of lines || []) {
-    const end = line.words?.length ? line.words.at(-1).end : line.end;
+    const end = line.words?.length ? line.words.at(-1).end : line.end ?? line.time;
     if (Number.isFinite(end) && end > lastVocal) lastVocal = end;
   }
   const start = lastVocal >= duration - 30 && lastVocal + 1 <= natural ? lastVocal + 1 : natural;
@@ -431,7 +433,7 @@ const average = values => values.length ? values.reduce((a, b) => a + b, 0) / va
 // leaves after its last sung word and the room song B leaves before its first,
 // so two voices never overlap; never shorter than 5 s. Unknown room is no limit.
 export function adaptiveBlend({ outroSpan = Infinity, introSpan = Infinity } = {}, longest = MAX_BLEND) {
-  const room = [outroSpan, introSpan].filter(value => Number.isFinite(value) && value > 0);
+  const room = [outroSpan, introSpan].filter(value => Number.isFinite(value));
   return Math.max(MIN_BLEND, Math.min(longest, ...room));
 }
 

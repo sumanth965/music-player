@@ -34,16 +34,44 @@ export default function SongTextData({ player, onClose }) {
   const [showCustomSearch, setShowCustomSearch] = useState(false);
   const lrcInputRef = useRef(null);
   const hasAttemptedFetch = useRef(new Set());
+  const fetchAbortRef = useRef(null);
+  const activeTrackIdRef = useRef(track?.id);
+  const copyTimerRef = useRef(null);
+  const copyTranscriptTimerRef = useRef(null);
 
   useEffect(() => {
-    if (track) {
-      setCustomTitle(track.title || "");
-      setCustomArtist(track.artist || "");
-    }
-  }, [track?.id, track?.title, track?.artist]);
+    activeTrackIdRef.current = track?.id;
+    return () => {
+      fetchAbortRef.current?.abort();
+    };
+  }, [track?.id]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (copyTranscriptTimerRef.current) clearTimeout(copyTranscriptTimerRef.current);
+    };
+  }, []);
+
+  const [prevMeta, setPrevMeta] = useState({ id: track?.id, title: track?.title, artist: track?.artist });
+  if (
+    track &&
+    (prevMeta.id !== track.id ||
+      prevMeta.title !== track.title ||
+      prevMeta.artist !== track.artist)
+  ) {
+    setPrevMeta({ id: track.id, title: track.title, artist: track.artist });
+    setCustomTitle(track.title || "");
+    setCustomArtist(track.artist || "");
+  }
 
   const handleFetchOnlineLyrics = useCallback(async (isManual = false, overrideTitle, overrideArtist) => {
     if (!track) return;
+    const expectedId = track.id;
+    fetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
+
     setIsFetchingLyrics(true);
     setTranscribeError("");
 
@@ -53,11 +81,6 @@ export default function SongTextData({ player, onClose }) {
       const videoId = track.videoId || "";
       const duration = track.duration || 0;
 
-      // Extract cleaned title candidates to maximize hit-rate on server:
-      // 1. Full original title
-      // 2. First segment before "|" (e.g. "Bollywood New Hit Songs | Hindi Songs..." -> "Bollywood New Hit Songs")
-      // 3. Segment after "-" (e.g. "Artist - Song Title" -> "Song Title")
-      // 4. Title with common video decoration stripped
       const candidates = [
         rawTitle,
         rawTitle.split(/\s*\|\s*/)[0]?.trim(),
@@ -67,6 +90,7 @@ export default function SongTextData({ player, onClose }) {
 
       let found = null;
       for (const candidateTitle of candidates) {
+        if (controller.signal.aborted || activeTrackIdRef.current !== expectedId) return;
         try {
           const res = await fetch(
             buildApiUrl("/api/lyrics/structured", {
@@ -74,7 +98,8 @@ export default function SongTextData({ player, onClose }) {
               artist: rawArtist,
               duration,
               videoId,
-            })
+            }),
+            { signal: controller.signal }
           );
           if (res.ok) {
             const data = await res.json();
@@ -83,38 +108,44 @@ export default function SongTextData({ player, onClose }) {
               break;
             }
           }
-        } catch {
+        } catch (err) {
+          if (err.name === "AbortError") throw err;
           // Continue to next candidate
         }
       }
 
+      if (controller.signal.aborted || activeTrackIdRef.current !== expectedId) return;
+
       if (found && found.lines && found.lines.length > 0) {
-        track.lyrics = found;
-        player.applyLyrics?.(found);
-        if (onClose) onClose();
+        player.applyLyrics?.(found, expectedId);
+        if (isManual && onClose) onClose();
       } else if (isManual) {
         setTranscribeError(
           "No synchronized text found in online databases for this title. Click 'Transcribe with Swar AI' to listen and generate lyrics automatically."
         );
       }
     } catch (err) {
+      if (err.name === "AbortError" || activeTrackIdRef.current !== expectedId) return;
       if (isManual) {
         setTranscribeError(err.message || "Could not fetch lyrics from server.");
       }
     } finally {
-      setIsFetchingLyrics(false);
+      if (activeTrackIdRef.current === expectedId && fetchAbortRef.current === controller) {
+        setIsFetchingLyrics(false);
+      }
     }
   }, [track, player, onClose]);
 
   // Attempt automatic online lyrics lookup when mounting for a song without lyrics
   useEffect(() => {
     if (!track) return;
+    if (player.lyricsLoading || player.lyrics?.lines?.length) return;
     const key = `${track.id || track.title}:${track.artist}`;
     if (!track.lyrics?.lines?.length && !track.songText && !hasAttemptedFetch.current.has(key)) {
       hasAttemptedFetch.current.add(key);
       handleFetchOnlineLyrics(false);
     }
-  }, [track, handleFetchOnlineLyrics]);
+  }, [track, player.lyricsLoading, player.lyrics?.lines?.length, handleFetchOnlineLyrics]);
 
   if (!track) return null;
 
@@ -149,22 +180,24 @@ export default function SongTextData({ player, onClose }) {
   };
 
   const handleTranscribeClick = async () => {
+    const expectedId = track.id;
     setTranscribeError("");
     setLocalTranscribing(true);
     setLocalStatus("Accessing audio track...");
 
     try {
-      if (typeof player.transcribeTrackAudio === "function") {
-        const res = await player.transcribeTrackAudio(track, true);
-        if (res && res.lines?.length) return;
-      }
-
-      // Direct fallback
-      setLocalStatus("Preparing audio file for AI Whisper...");
       const file = await getAudioFileForTrack(track);
       if (!file) {
-        // If it's a streaming online video without local audio file, trigger server lyrics fetch
+        // Streaming online video without local audio file: trigger server lyrics fetch
         await handleFetchOnlineLyrics(true);
+        return;
+      }
+
+      if (typeof player.transcribeTrackAudio === "function") {
+        const res = await player.transcribeTrackAudio(track, true);
+        if (!res || !res.lines?.length) {
+          throw new Error("AI Whisper finished but could not extract lyrics from this audio track.");
+        }
         return;
       }
 
@@ -173,15 +206,15 @@ export default function SongTextData({ player, onClose }) {
         onProgress: (msg) => setLocalStatus(msg),
       });
 
+      if (activeTrackIdRef.current !== expectedId) return;
+
       if (result && result.lines?.length) {
-        track.songText = result.transcript;
-        track.transcript = result.transcript;
-        track.lyrics = result;
-        player.applyLyrics?.(result);
+        player.applyLyrics?.(result, expectedId);
       } else {
         throw new Error("AI Whisper finished but found no speech in this audio track.");
       }
     } catch (err) {
+      if (activeTrackIdRef.current !== expectedId) return;
       console.error("[SongTextData] Transcription error:", err);
       setTranscribeError(err.message || "Failed to transcribe audio.");
     } finally {
@@ -208,18 +241,30 @@ export default function SongTextData({ player, onClose }) {
     tags.comment && { label: "Comment / Notes", value: tags.comment },
   ].filter(Boolean);
 
-  const copyMetadata = () => {
+  const copyMetadata = async () => {
     const text = facts.map((f) => `${f.label}: ${f.value}`).join("\n");
-    navigator.clipboard?.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      if (!navigator.clipboard?.writeText) return;
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
+    } catch {
+      /* ignore clipboard denial */
+    }
   };
 
-  const copyTranscript = () => {
+  const copyTranscript = async () => {
     if (!transcriptText) return;
-    navigator.clipboard?.writeText(transcriptText);
-    setCopiedTranscript(true);
-    setTimeout(() => setCopiedTranscript(false), 2000);
+    try {
+      if (!navigator.clipboard?.writeText) return;
+      await navigator.clipboard.writeText(transcriptText);
+      setCopiedTranscript(true);
+      if (copyTranscriptTimerRef.current) clearTimeout(copyTranscriptTimerRef.current);
+      copyTranscriptTimerRef.current = setTimeout(() => setCopiedTranscript(false), 2000);
+    } catch {
+      /* ignore clipboard denial */
+    }
   };
 
   return (

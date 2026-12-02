@@ -19,7 +19,7 @@ const loaders = {
   async artist(id, signal) {
     const deezer = path => readJson(new URL(path, 'https://api.deezer.com'), signal, fetch);
     const [artist, top] = await Promise.all([deezer(`/artist/${id}`), deezer(`/artist/${id}/top?limit=30`)]);
-    const tracks = (top.data || []).filter(item => Number.isSafeInteger(item.id)).map(item => ({ id: `deezer:${item.id}`, title: item.title, artist: item.artist?.name, artistId: item.artist?.id, album: item.album?.title || '', artwork: https(item.album?.cover_xl || item.album?.cover_big), duration: Number(item.duration) }));
+    const tracks = (top.data || []).filter(item => Number.isSafeInteger(item.id)).map(item => ({ id: `deezer:${item.id}`, title: item.title, artist: item.artist?.name, artistId: item.artist?.id, album: item.album?.title || '', artwork: https(item.album?.cover_xl || item.album?.cover_big), duration: Number(item.duration) || 0 }));
     return { title: artist.name || '', subtitle: 'Top songs', artwork: https(artist.picture_xl || artist.picture_big), tracks };
   },
   async playlist(id, signal) {
@@ -30,7 +30,11 @@ const loaders = {
 const VALID = { album: /^\d{1,12}$/, artist: /^\d{1,12}$/, playlist: /^[\w-]{2,64}$/ };
 
 export default async function handler(req, res) {
-  if (req.method !== 'GET') { res.setHeader('Allow', 'GET'); return res.status(405).json({ error: 'Method not allowed' }); }
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  if (req.method === 'OPTIONS') { res.statusCode = 204; return res.end(); }
+  if (req.method !== 'GET') { res.setHeader('Allow', 'GET, OPTIONS'); return res.status(405).json({ error: 'Method not allowed' }); }
   const { type, id } = req.query || {};
   if (typeof type !== 'string' || !VALID[type] || typeof id !== 'string' || !VALID[type].test(id)) return res.status(400).json({ error: 'A valid collection is required.' });
   try {

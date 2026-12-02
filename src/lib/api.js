@@ -16,12 +16,12 @@ let configured = (
 ).replace(/\/$/, '');
 if (/fly\.dev/i.test(configured)) configured = '';
 
-// When deployed to Render static sites or remote hosts where VITE_API_BASE_URL was not baked in,
+// When deployed to Render static sites where VITE_API_BASE_URL was not baked in,
 // fallback to the live Swar Render backend instead of calling the static site origin.
+// Vercel deployments keep same-origin /api/* serverless functions.
 if (!configured && typeof window !== 'undefined') {
   const hostname = window.location.hostname;
-  const isLocal = hostname === 'localhost' || hostname === '127.0.0.1';
-  if (!isLocal) {
+  if (/\.onrender\.com$/i.test(hostname)) {
     configured = DEFAULT_REMOTE_BACKEND;
   }
 }

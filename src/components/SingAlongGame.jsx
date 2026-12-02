@@ -30,7 +30,6 @@ import {
 } from "../lib/pitchTracker";
 import { getLineMelodyTarget } from "../lib/vocalMelody";
 import { savePracticeSession } from "../lib/storage/practiceDb";
-import { useVocalRecording } from "../hooks/useVocalRecording";
 import PerformanceResults from "./PerformanceResults";
 
 export default function SingAlongGame({
@@ -50,11 +49,15 @@ export default function SingAlongGame({
   const [maxStreak, setMaxStreak] = useState(0);
   const [multiplier, setMultiplier] = useState(1);
   const [lastHitRating, setLastHitRating] = useState(null); // 'perfect' | 'great' | 'good' | 'miss'
+  const [hitBurstKey, setHitBurstKey] = useState(0);
   const [showResults, setShowResults] = useState(false);
   const [performanceData, setPerformanceData] = useState(null);
 
   const trackerRef = useRef(null);
-  const lineScoresRef = useRef([]);
+  const mountedRef = useRef(true);
+  const micSessionRef = useRef(0);
+  const lineBucketsRef = useRef(new Map());
+  const missStreakRef = useRef(0);
   const evaluatedSamplesRef = useRef({ pitchAccSum: 0, count: 0 });
 
   const parsedLyrics = useMemo(() => {
@@ -78,28 +81,64 @@ export default function SingAlongGame({
   }, [activeLine, activeLineIndex, parsedLyrics.length]);
 
   const targetMidiRef = useRef(targetMidi);
+  const activeLineIndexRef = useRef(activeLineIndex);
   const multiplierRef = useRef(multiplier);
   useEffect(() => {
     targetMidiRef.current = targetMidi;
-  }, [targetMidi]);
+    activeLineIndexRef.current = activeLineIndex;
+  }, [targetMidi, activeLineIndex]);
   useEffect(() => {
     multiplierRef.current = multiplier;
   }, [multiplier]);
 
+  const stopMic = useCallback(() => {
+    micSessionRef.current += 1;
+    if (trackerRef.current) {
+      trackerRef.current.stop();
+      trackerRef.current = null;
+    }
+    setMicActive(false);
+    setCurrentPitchDetails(null);
+    setMicVolume(0);
+  }, []);
+
   // Start Mic & Pitch Tracking
   const startMic = useCallback(async () => {
+    stopMic();
+    const sessionId = ++micSessionRef.current;
     try {
       setMicPermissionError(null);
       const tracker = new PitchTracker({
         onVolume: (vol) => {
+          if (!mountedRef.current || micSessionRef.current !== sessionId) return;
           setMicVolume(Math.min(1, vol * 6));
         },
         onPitch: (details) => {
+          if (!mountedRef.current || micSessionRef.current !== sessionId) return;
           setCurrentPitchDetails(details);
           const currentTarget = targetMidiRef.current;
+          const lineIdx = activeLineIndexRef.current;
           if (currentTarget && details.midi > 0) {
             const evalResult = evaluatePitchAccuracy(details.midi, currentTarget);
+            if (lineIdx >= 0) {
+              const bucket = lineBucketsRef.current.get(lineIdx) || {
+                lineIndex: lineIdx,
+                centsSum: 0,
+                samples: 0,
+                hits: 0,
+                misses: 0,
+                targetMidi: currentTarget,
+              };
+              bucket.centsSum += Math.min(300, Math.abs(evalResult.centsDiff));
+              bucket.samples += 1;
+              if (evalResult.rating === "miss") bucket.misses += 1;
+              else bucket.hits += 1;
+              bucket.targetMidi = currentTarget;
+              lineBucketsRef.current.set(lineIdx, bucket);
+            }
+
             if (evalResult.rating !== "miss") {
+              missStreakRef.current = 0;
               const currentMult = multiplierRef.current || 1;
               const pts = evalResult.points * currentMult;
               setScore((s) => s + pts);
@@ -110,82 +149,98 @@ export default function SingAlongGame({
                 return nextStreak;
               });
               setLastHitRating(evalResult.rating);
+              setHitBurstKey((k) => k + 1);
               evaluatedSamplesRef.current.pitchAccSum += Math.max(
                 40,
                 100 - evalResult.centsDiff
               );
               evaluatedSamplesRef.current.count += 1;
+            } else {
+              missStreakRef.current += 1;
+              evaluatedSamplesRef.current.pitchAccSum += Math.max(
+                0,
+                100 - Math.min(100, Math.round(evalResult.centsDiff / 3))
+              );
+              evaluatedSamplesRef.current.count += 1;
+              if (missStreakRef.current >= 3) {
+                setStreak(0);
+                setMultiplier(1);
+                setLastHitRating("miss");
+                setHitBurstKey((k) => k + 1);
+              }
             }
           }
         },
       });
 
       await tracker.start();
+      if (!mountedRef.current || micSessionRef.current !== sessionId) {
+        tracker.stop();
+        return;
+      }
       trackerRef.current = tracker;
       setMicActive(true);
     } catch (err) {
+      if (!mountedRef.current || micSessionRef.current !== sessionId) return;
       console.error("[SingAlong] Mic error:", err);
       setMicPermissionError(
         "Microphone access was denied. Please allow microphone permissions in your browser to play."
       );
       setMicActive(false);
     }
-  }, []);
-
-  const stopMic = useCallback(() => {
-    if (trackerRef.current) {
-      trackerRef.current.stop();
-      trackerRef.current = null;
-    }
-    setMicActive(false);
-    setCurrentPitchDetails(null);
-    setMicVolume(0);
-  }, []);
+  }, [stopMic]);
 
   // Initialize and cleanup on mount/unmount
   useEffect(() => {
+    mountedRef.current = true;
     startMic();
     return () => {
+      mountedRef.current = false;
       stopMic();
     };
   }, [startMic, stopMic]);
 
-  // Record per-line scoring snapshot as song advances
-  const lastRecordedLineRef = useRef(-1);
-  useEffect(() => {
-    if (activeLineIndex > lastRecordedLineRef.current && lastRecordedLineRef.current >= 0) {
-      const prevLine = parsedLyrics[lastRecordedLineRef.current];
-      if (prevLine) {
-        const isPerf = streak >= 5;
-        lineScoresRef.current.push({
-          lineIndex: lastRecordedLineRef.current,
-          text: prevLine.text,
-          status: isPerf ? "perfect" : "good",
-          centsDiff: isPerf ? 15 : 45,
-        });
-      }
-    }
-    lastRecordedLineRef.current = activeLineIndex;
-  }, [activeLineIndex, parsedLyrics, streak]);
-
   // Finish song & show results
   const handleFinishGame = () => {
     stopMic();
+    const measuredLineScores = Array.from(lineBucketsRef.current.values())
+      .sort((a, b) => a.lineIndex - b.lineIndex)
+      .map((bucket) => {
+        const avgCents = Math.round(bucket.centsSum / Math.max(1, bucket.samples));
+        const hitRatio = bucket.hits / Math.max(1, bucket.samples);
+        const status =
+          hitRatio >= 0.7 && avgCents <= 35
+            ? "perfect"
+            : hitRatio >= 0.4 && avgCents <= 85
+            ? "good"
+            : "miss";
+        return {
+          lineIndex: bucket.lineIndex,
+          text: parsedLyrics[bucket.lineIndex]?.text || `Line ${bucket.lineIndex + 1}`,
+          status,
+          centsDiff: avgCents,
+          targetMidi: bucket.targetMidi,
+        };
+      });
+
+    const lineScores = measuredLineScores.length
+      ? measuredLineScores
+      : parsedLyrics.slice(0, 6).map((l, i) => ({
+          lineIndex: i,
+          text: l.text,
+          status: "good",
+          centsDiff: 25,
+          targetMidi: getLineMelodyTarget(l, i, parsedLyrics.length),
+        }));
+
     const finalResults = computePerformanceResults({
       totalPoints: score,
       maxPossiblePoints: Math.max(1000, parsedLyrics.length * 200),
       pitchAccuracySum: evaluatedSamplesRef.current.pitchAccSum,
       samplesCount: evaluatedSamplesRef.current.count,
-      timingAccuracySum: 88,
+      timingAccuracySum: 88 * Math.max(1, lineScores.length),
       maxStreak,
-      lineScores: lineScoresRef.current.length
-        ? lineScoresRef.current
-        : parsedLyrics.slice(0, 6).map((l, i) => ({
-            lineIndex: i,
-            text: l.text,
-            status: i % 2 === 0 ? "perfect" : "good",
-            centsDiff: 20,
-          })),
+      lineScores,
     });
     setPerformanceData(finalResults);
     setShowResults(true);
@@ -212,7 +267,9 @@ export default function SingAlongGame({
     setMaxStreak(0);
     setMultiplier(1);
     setLastHitRating(null);
-    lineScoresRef.current = [];
+    setHitBurstKey(0);
+    missStreakRef.current = 0;
+    lineBucketsRef.current = new Map();
     evaluatedSamplesRef.current = { pitchAccSum: 0, count: 0 };
     player.seek(0);
     startMic();
@@ -269,13 +326,14 @@ export default function SingAlongGame({
           )}
 
           {/* Hit Pop Indicator */}
-          <AnimatePresence>
+          <AnimatePresence mode="wait">
             {lastHitRating && (
               <Motion.span
-                key={score}
+                key={`${lastHitRating}-${hitBurstKey}`}
                 initial={{ opacity: 0, y: -10, scale: 0.8 }}
                 animate={{ opacity: 1, y: -20, scale: 1.2 }}
                 exit={{ opacity: 0, scale: 0.8 }}
+                transition={{ duration: 0.16 }}
                 className={`hit-rating-pop rating-${lastHitRating}`}
               >
                 {lastHitRating.toUpperCase()}!

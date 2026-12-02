@@ -213,6 +213,10 @@ function FadingCover({ track, className = "", eager = false, size = 600, directi
             loading={eager ? "eager" : "lazy"}
             decoding="async"
             draggable={false}
+            onError={(e) => {
+              e.currentTarget.onerror = null;
+              e.currentTarget.src = DEFAULT_TRACK_ARTWORK;
+            }}
             {...motion}
           />
         ) : (
@@ -1705,6 +1709,22 @@ function DjStatus({ player }) {
   );
 }
 
+function DockMobileProgress({ player }) {
+  const time = useStore(player.clock, (v) => Math.round(v));
+  const duration = player.duration || player.track?.duration || 0;
+  const pct = duration > 0 ? Math.min(100, Math.max(0, ((time || 0) / duration) * 100)) : 0;
+  return (
+    <div className="dock-mobile-progress" aria-hidden="true">
+      <div className="dock-mobile-progress-bar" style={{ width: `${pct}%` }} />
+    </div>
+  );
+}
+
+function DockCurrentTime({ clock }) {
+  const time = useStore(clock, (v) => Math.round(v));
+  return <span className="dock-time-text">{formatTime(time)}</span>;
+}
+
 function LenisSync({ revealed }) {
   const lenis = useLenis();
 
@@ -1822,7 +1842,9 @@ export default function App() {
       const next = prev === "compact" ? "normal" : prev === "normal" ? "expanded" : "compact";
       try {
         localStorage.setItem("swar-dock-size", next);
-      } catch {}
+      } catch {
+        /* ignore storage error */
+      }
       return next;
     });
   }, []);
@@ -1831,7 +1853,9 @@ export default function App() {
     setDockSize(size);
     try {
       localStorage.setItem("swar-dock-size", size);
-    } catch {}
+    } catch {
+      /* ignore storage error */
+    }
   }, []);
   const [theme, setTheme] = useState(() => {
     try {
@@ -1874,6 +1898,7 @@ export default function App() {
   const [showLyrics, setShowLyrics] = useState(false);
   const [studioTab, setStudioTab] = useState("teleprompter");
   const [practiceLine, setPracticeLine] = useState(null);
+  const [warmupTarget, setWarmupTarget] = useState({ drillId: null, rootKey: null });
   // The background: the artwork or the song's video. A remembered choice that
   // only swaps what is behind the player; device audio has no video, so it
   // shows its artwork.
@@ -1924,6 +1949,15 @@ export default function App() {
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const dragCountRef = useRef(0);
 
+  const handleDroppedFiles = useEffectEvent((files) => {
+    if (files.length && player.loadLocalFiles) {
+      player.loadLocalFiles(files);
+      setImmersive(true);
+      setShowLyrics(true);
+      setSheet(null);
+    }
+  });
+
   useEffect(() => {
     const onDragEnter = (e) => {
       e.preventDefault();
@@ -1966,12 +2000,7 @@ export default function App() {
       if (!files.length && e.dataTransfer?.files) {
         files = Array.from(e.dataTransfer.files);
       }
-      if (files.length && player.loadLocalFiles) {
-        player.loadLocalFiles(files);
-        setImmersive(true);
-        setShowLyrics(true);
-        setSheet(null);
-      }
+      if (files.length) handleDroppedFiles(files);
     };
 
     window.addEventListener("dragenter", onDragEnter);
@@ -1985,7 +2014,7 @@ export default function App() {
       window.removeEventListener("dragleave", onDragLeave);
       window.removeEventListener("drop", onDrop);
     };
-  }, [player.loadLocalFiles]);
+  }, []);
 
   const currentFavorite = favorites.some((t) => t.id === player.track?.id);
 
@@ -3004,9 +3033,10 @@ export default function App() {
         {studioTab === "coach" && (
           <AdaptiveCoachDashboard
             onStartWarmup={(drillId, rootKey) => {
+              setWarmupTarget({ drillId: drillId || null, rootKey: rootKey || null });
               setStudioTab("warmup");
             }}
-            onOpenLooper={(lineIdx, songTitle) => {
+            onOpenLooper={(lineIdx, _songTitle) => {
               if (typeof lineIdx === "number") setPracticeLine(lineIdx);
               setStudioTab("practice");
             }}
@@ -3042,7 +3072,12 @@ export default function App() {
           />
         )}
         {studioTab === "warmup" && (
-          <VocalWarmups onClose={() => setStudioTab("teleprompter")} />
+          <VocalWarmups
+            key={`${warmupTarget.drillId || "default"}:${warmupTarget.rootKey || "C"}`}
+            initialDrillId={warmupTarget.drillId}
+            initialRootKey={warmupTarget.rootKey}
+            onClose={() => setStudioTab("teleprompter")}
+          />
         )}
         {studioTab === "range" && (
           <VocalRangeTest onClose={() => setStudioTab("teleprompter")} />
@@ -3183,12 +3218,12 @@ export default function App() {
               <button
                 className="sidebar-nav-item"
                 onClick={() => setSheet("queue")}
-                title={sidebarCollapsed ? `Play Queue (${player.queue?.length || 3})` : undefined}
+                title={sidebarCollapsed ? `Play Queue (${player.queue?.length ?? 0})` : undefined}
                 aria-label="Play Queue"
               >
                 <ListMusic size={18} />
                 <span>Play Queue</span>
-                <span className="sidebar-badge">{player.queue?.length || 3}</span>
+                <span className="sidebar-badge">{player.queue?.length ?? 0}</span>
               </button>
               <button
                 className="sidebar-nav-item"
@@ -3676,11 +3711,13 @@ export default function App() {
                       <div>
                         <h2>{moodMode ? activeMood.label : personalized ? "Made for you" : "Made for a good listen"}</h2>
                         <p>
-                          {moodMode
-                            ? "Chosen for the mood, ordered by what you love."
-                            : personalized
-                              ? `Shaped by what you play${favouriteArtists.length ? `, around ${favouriteArtists.slice(0, 2).join(" and ")}` : ""}.`
-                              : "A few favorites to get you started."}
+                          {moodLoading
+                            ? "Curating tracks for this mood…"
+                            : moodMode
+                              ? "Chosen for the mood, ordered by what you love."
+                              : personalized
+                                ? `Shaped by what you play${favouriteArtists.length ? `, around ${favouriteArtists.slice(0, 2).join(" and ")}` : ""}.`
+                                : "A few favorites to get you started."}
                         </p>
                       </div>
                       {moodMode ? (
@@ -4079,14 +4116,7 @@ export default function App() {
           </button>
 
           {/* Mobile Hairline Progress Bar */}
-          <div className="dock-mobile-progress" aria-hidden="true">
-            <div
-              className="dock-mobile-progress-bar"
-              style={{
-                width: `${player.duration ? Math.min(100, Math.max(0, ((player.currentTime || 0) / player.duration) * 100)) : 0}%`,
-              }}
-            />
-          </div>
+          <DockMobileProgress player={player} />
 
           {/* Left: Track Details & Options */}
           <div className="dock-left-group">
@@ -4128,7 +4158,7 @@ export default function App() {
             <div className="dock-transport-row">
               <button
                 className={`dock-ctrl-btn ${player.shuffle ? "active" : ""}`}
-                onClick={player.toggleShuffle}
+                onClick={() => player.setShuffle(!player.shuffle)}
                 aria-label="Shuffle"
               >
                 <Shuffle size={16} />
@@ -4152,18 +4182,26 @@ export default function App() {
               </button>
               <button
                 className={`dock-ctrl-btn ${player.repeat !== "off" ? "active" : ""}`}
-                onClick={player.cycleRepeat}
+                onClick={() =>
+                  player.setRepeat(
+                    player.repeat === "off"
+                      ? "all"
+                      : player.repeat === "all"
+                        ? "one"
+                        : "off",
+                  )
+                }
                 aria-label="Repeat"
               >
                 {player.repeat === "one" ? <Repeat1 size={16} /> : <Repeat size={16} />}
               </button>
             </div>
             <div className="dock-scrubber-row">
-              <span className="dock-time-text">{formatTime(player.currentTime || 84)}</span>
+              <DockCurrentTime clock={player.clock} />
               <div className="dock-seek-wrap">
                 <Seek key={player.track?.id || "idle"} player={player} />
               </div>
-              <span className="dock-time-text">{formatTime(player.duration || 200)}</span>
+              <span className="dock-time-text">{formatTime(player.duration || player.track?.duration || 0)}</span>
             </div>
           </div>
 
@@ -4186,7 +4224,7 @@ export default function App() {
               aria-label="Queue"
             >
               <ListMusic size={16} />
-              <span>Queue ({player.queue?.length || 3})</span>
+              <span>Queue ({player.queue?.length ?? 0})</span>
             </button>
             <div className="dock-volume-group">
               <Volume2 size={16} />

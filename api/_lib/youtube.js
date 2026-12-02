@@ -161,7 +161,8 @@ export function captionTrackUrls(data) {
 export async function videoCaptions(videoId, { timeout = 3000, signal } = {}) {
   if (typeof videoId !== 'string' || !VIDEO_ID.test(videoId)) throw new Error('Invalid video id');
   for (const url of captionTrackUrls(await innertube('player', { videoId }, { timeout, signal })).slice(0, 2)) {
-    const response = await fetch(url, { headers: HEADERS, redirect: 'error', signal: AbortSignal.timeout(timeout) }).catch(() => null);
+    const reqSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout);
+    const response = await fetch(url, { headers: HEADERS, redirect: 'error', signal: reqSignal }).catch(() => null);
     const text = response?.ok ? await response.text() : '';
     if (!text || text.length > MAX_BYTES) continue;
     try { return JSON.parse(text); } catch { /* an empty or HTML answer: try the next track */ }

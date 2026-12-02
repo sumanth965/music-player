@@ -118,7 +118,7 @@ export default function PerformanceResults({
 
           <div className="stat-card">
             <span className="stat-label">Total Points</span>
-            <span className="stat-points-val">{totalPoints.toLocaleString()}</span>
+            <span className="stat-points-val">{(totalPoints ?? 0).toLocaleString()}</span>
           </div>
         </div>
 

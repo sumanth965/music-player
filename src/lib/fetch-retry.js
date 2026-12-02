@@ -14,11 +14,23 @@ export async function fetchWithRetry(url, { signal, timeout = 12000, delays = [7
     try {
       const response = await fetcher(url, { ...init, signal: combined });
       if (!RETRYABLE(response.status) || attempt >= delays.length) return response;
+      void response.body?.cancel?.().catch(() => {});
     } catch (error) {
       if (signal?.aborted || attempt >= delays.length) throw error;
     } finally {
       clearTimeout(timer);
     }
-    await new Promise(resolve => setTimeout(resolve, delays[attempt]));
+    await new Promise((resolve, reject) => {
+      if (signal?.aborted) return reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+      const waitTimer = setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      }, delays[attempt]);
+      function onAbort() {
+        clearTimeout(waitTimer);
+        reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+      }
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
   }
 }

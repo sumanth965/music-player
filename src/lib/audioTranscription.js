@@ -11,7 +11,7 @@ const DEFAULT_GROQ_KEY =
   (typeof globalThis !== 'undefined' && globalThis.process?.env?.VITE_GROQ_API_KEY) ||
   (typeof globalThis !== 'undefined' && globalThis.process?.env?.GROQ_API_KEY) ||
   '';
-const LOCAL_BACKEND_URL = 'http://localhost:8000';
+const LOCAL_BACKEND_URL = 'http://localhost:3001';
 
 /**
  * Gets active Groq API Key from environment or localStorage.
@@ -46,23 +46,22 @@ export function setGroqApiKey(key) {
 }
 
 /**
- * Checks if the local LyricSense backend is running on port 8000.
+ * Checks if the local Swar backend is running on port 3001.
  */
-export async function checkLocalBackend() {
+export async function checkLocalBackend(signal = undefined) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1200);
+  const combined = signal && AbortSignal.any ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   try {
-    const isExplicitlyEnabled = typeof localStorage !== 'undefined' && localStorage.getItem('swar_use_local_backend') === 'true';
-    if (!isExplicitlyEnabled) return false;
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 800);
     const res = await fetch(`${LOCAL_BACKEND_URL}/api/health`, {
       method: 'GET',
-      signal: controller.signal,
+      signal: combined,
     });
-    clearTimeout(timer);
     return res.ok;
   } catch {
     return false;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -153,9 +152,13 @@ export async function optimizeAudioForTranscription(file, maxBytes = 24 * 1024 *
     if (!AudioContextClass) return file;
 
     const audioCtx = new AudioContextClass();
-    const arrayBuffer = await file.arrayBuffer();
-    const decoded = await audioCtx.decodeAudioData(arrayBuffer);
-    audioCtx.close();
+    let decoded;
+    try {
+      const arrayBuffer = await file.arrayBuffer();
+      decoded = await audioCtx.decodeAudioData(arrayBuffer);
+    } finally {
+      audioCtx.close().catch(() => {});
+    }
 
     // Render 16kHz mono
     const targetSampleRate = 16000;
@@ -170,7 +173,8 @@ export async function optimizeAudioForTranscription(file, maxBytes = 24 * 1024 *
 
     const rendered = await offlineCtx.startRendering();
     const wavBlob = audioBufferToWavBlob(rendered);
-    return new File([wavBlob], `${file.name.replace(/\.[^.]+$/, '')}-16k.wav`, {
+    const baseName = (typeof file.name === 'string' && file.name ? file.name : 'audio').replace(/\.[^.]+$/, '');
+    return new File([wavBlob], `${baseName}-16k.wav`, {
       type: 'audio/wav',
     });
   } catch (err) {
@@ -194,45 +198,62 @@ export async function transcribeSongAudio(file, options = {}) {
   const { language, signal, onProgress } = options;
   onProgress?.('Preparing audio file...');
 
-  // Check if local LyricSense backend is active
-  const hasLocal = await checkLocalBackend();
+  const uploadFile = await optimizeAudioForTranscription(file);
 
+  const makeFormData = () => {
+    const fd = new FormData();
+    fd.append('file', uploadFile);
+    fd.append('model', 'whisper-large-v3');
+    fd.append('response_format', 'verbose_json');
+    fd.append('timestamp_granularities[]', 'segment');
+    fd.append('timestamp_granularities[]', 'word');
+    if (language && language !== 'auto') {
+      fd.append('language', language);
+    }
+    return fd;
+  };
+
+  // 1. Check if local Swar backend (http://localhost:3001) is active
+  const hasLocal = await checkLocalBackend(signal);
   if (hasLocal) {
-    onProgress?.('Transcribing via local LyricSense engine...');
+    onProgress?.('Transcribing via local Swar backend engine...');
     try {
-      const formData = new FormData();
-      formData.append('file', file);
-      if (language && language !== 'auto') formData.append('language', language);
-      formData.append('enable_cloud', 'true');
-      formData.append('separate_vocals', 'off');
+      const headers = {};
+      const localKey = getGroqApiKey();
+      if (localKey) {
+        headers['Authorization'] = `Bearer ${localKey}`;
+      }
 
       const res = await fetch(`${LOCAL_BACKEND_URL}/api/transcribe`, {
         method: 'POST',
-        body: formData,
+        headers,
+        body: makeFormData(),
         signal,
       });
 
       if (res.ok) {
         const json = await res.json();
-        return formatTranscriptionResult(json, 'local');
+        if (json && (json.text || json.segments || json.words)) {
+          return formatTranscriptionResult(json, 'local');
+        }
+      } else {
+        const errJson = await res.json().catch(() => null);
+        console.warn('[AudioTranscription] Local backend returned error:', res.status, errJson);
+        if (errJson?.error && res.status >= 400 && res.status < 500 && res.status !== 404) {
+          throw new Error(errJson.error);
+        }
       }
     } catch (err) {
       if (err.name === 'AbortError') throw err;
-      console.warn('[AudioTranscription] Local backend failed, falling back to Groq Cloud:', err);
+      if (!(err instanceof TypeError)) throw err;
+      console.warn('[AudioTranscription] Local backend failed, falling back:', err);
     }
   }
 
-  // 1. Try Backend API endpoint (where GROQ_API_KEY is securely configured on the server)
+  // 2. Try same-origin /api/transcribe endpoint (co-located Vite or Vercel serverless)
+  const backendTranscribeUrl = buildApiUrl('/api/transcribe');
+  const remoteTranscribeUrl = 'https://swar-player-backend.onrender.com/api/transcribe';
   try {
-    const backendTranscribeUrl = buildApiUrl('/api/transcribe');
-    const uploadFile = await optimizeAudioForTranscription(file);
-    const backendFormData = new FormData();
-    backendFormData.append('file', uploadFile);
-    backendFormData.append('model', 'whisper-large-v3');
-    if (language && language !== 'auto') {
-      backendFormData.append('language', language);
-    }
-
     const headers = {};
     const localKey = getGroqApiKey();
     if (localKey) {
@@ -243,62 +264,86 @@ export async function transcribeSongAudio(file, options = {}) {
     const backendRes = await fetch(backendTranscribeUrl, {
       method: 'POST',
       headers,
-      body: backendFormData,
+      body: makeFormData(),
       signal,
     });
 
     if (backendRes.ok) {
-      const data = await backendRes.json();
-      if (data && (data.text || data.segments || data.words)) {
-        return formatTranscriptionResult(data, 'groq');
+      const contentType = backendRes.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const data = await backendRes.json();
+        if (data && (data.text || data.segments || data.words)) {
+          return formatTranscriptionResult(data, 'groq');
+        }
       }
     }
   } catch (err) {
     if (err.name === 'AbortError') throw err;
-    console.warn('[AudioTranscription] Backend transcription unavailable, falling back to direct Groq Cloud:', err);
+    console.warn('[AudioTranscription] Backend transcription unavailable, trying fallback remote:', err);
   }
 
-  // 2. Direct client fallback via Groq whisper-large-v3 if backend not available
+  // 3. Try Remote Production Backend (skip if step 2 already targeted it)
+  if (backendTranscribeUrl !== remoteTranscribeUrl) {
+    try {
+      onProgress?.('Connecting to Swar audio cloud transcription...');
+      const remoteRes = await fetch(remoteTranscribeUrl, {
+        method: 'POST',
+        body: makeFormData(),
+        signal,
+      });
+
+      if (remoteRes.ok) {
+        const contentType = remoteRes.headers.get('content-type') || '';
+        if (contentType.includes('application/json')) {
+          const data = await remoteRes.json();
+          if (data && (data.text || data.segments || data.words)) {
+            return formatTranscriptionResult(data, 'groq');
+          }
+        }
+      }
+    } catch (err) {
+      if (err.name === 'AbortError') throw err;
+      console.warn('[AudioTranscription] Remote backend unavailable, trying direct Groq Cloud:', err);
+    }
+  }
+
+  // 4. Direct client fallback via Groq whisper-large-v3 if backend not available
   onProgress?.('Transcribing with Groq AI Whisper...');
   const apiKey = getGroqApiKey();
   if (!apiKey) {
-    throw new Error('Groq AI Whisper is currently unavailable. Please verify server GROQ_API_KEY environment configuration.');
+    throw new Error('Groq AI Whisper is currently unavailable. Please ensure local backend (npm run dev:server) is running.');
   }
 
-  const uploadFile = await optimizeAudioForTranscription(file);
+  try {
+    const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: makeFormData(),
+      signal,
+    });
 
-  const formData = new FormData();
-  formData.append('file', uploadFile);
-  formData.append('model', 'whisper-large-v3');
-  formData.append('response_format', 'verbose_json');
-  formData.append('timestamp_granularities[]', 'segment');
-  formData.append('timestamp_granularities[]', 'word');
-  if (language && language !== 'auto') {
-    formData.append('language', language);
-  }
-
-  const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: formData,
-    signal,
-  });
-
-  if (!res.ok) {
-    let errorMsg = `HTTP ${res.status}`;
-    try {
-      const errJson = await res.json();
-      errorMsg = errJson.error?.message || errorMsg;
-    } catch {
-      // ignore
+    if (!res.ok) {
+      let errorMsg = `HTTP ${res.status}`;
+      try {
+        const errJson = await res.json();
+        errorMsg = errJson.error?.message || errorMsg;
+      } catch {
+        // ignore
+      }
+      throw new Error(`AI Audio Transcription failed: ${errorMsg}`);
     }
-    throw new Error(`AI Audio Transcription failed: ${errorMsg}`);
-  }
 
-  const data = await res.json();
-  return formatTranscriptionResult(data, 'groq');
+    const data = await res.json();
+    return formatTranscriptionResult(data, 'groq');
+  } catch (err) {
+    if (err.name === 'AbortError') throw err;
+    if (err instanceof TypeError) {
+      throw new Error('Transcription engine unreachable from browser. Please ensure the local backend server is running with: npm run dev:server');
+    }
+    throw err;
+  }
 }
 
 /**
@@ -331,11 +376,13 @@ export function formatTranscriptionResult(data, engine = 'groq') {
       const segText = (seg.text || '').trim();
       if (!segText) return;
 
-      // Extract matching words for this segment
+      // Extract matching words for this segment without stealing the next segment's opening word
+      const nextStart = segments[sIdx + 1]?.start;
+      const upperBound = Number.isFinite(nextStart) ? Math.min(segEnd + 0.15, nextStart - 0.02) : segEnd + 0.15;
       const segWords = [];
       while (wordIndex < allWords.length) {
         const w = allWords[wordIndex];
-        if (w.start <= segEnd + 0.15) {
+        if (w.start <= upperBound) {
           segWords.push(w);
           wordIndex++;
         } else {

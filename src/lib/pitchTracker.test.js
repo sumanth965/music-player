@@ -46,6 +46,15 @@ test('evaluatePitchAccuracy grades cents deviation with octave tolerance', () =>
   // Way off
   const off = evaluatePitchAccuracy(63, 60);
   assert.equal(off.rating, 'miss');
+
+  // Exact tritone (6 semitones away — must terminate cleanly without hanging)
+  const tritoneUp = evaluatePitchAccuracy(66, 60);
+  assert.equal(tritoneUp.rating, 'miss');
+  assert.equal(tritoneUp.centsDiff, 600);
+
+  const tritoneDown = evaluatePitchAccuracy(54, 60);
+  assert.equal(tritoneDown.rating, 'miss');
+  assert.equal(tritoneDown.centsDiff, 600);
 });
 
 test('getStreakMultiplier scales with streak size', () => {

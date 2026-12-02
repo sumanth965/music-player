@@ -26,6 +26,7 @@ export async function readJson(url, signal, fetcher) {
   if (!['api.deezer.com', 'itunes.apple.com', 'lrclib.net'].includes(url.hostname) || url.protocol !== 'https:') throw new Error('Unsupported catalogue');
   const response = await fetcher(url, { signal, redirect: 'error', headers: { Accept: 'application/json' } });
   if (!response.ok) throw new Error('Catalogue unavailable');
+  if (!response.body) throw new Error('Empty catalogue response');
   const reader = response.body.getReader();
   const chunks = [];
   let size = 0;

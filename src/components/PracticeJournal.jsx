@@ -14,7 +14,7 @@ import {
 import { getPracticeHistory, clearPracticeHistory, deletePracticeSession, getStoredVocalRange } from '../lib/storage/practiceDb';
 import { analyzeVocalProgress } from '../lib/vocalIntelligence/progressAnalyzer';
 
-export default function PracticeJournal({ onSelectSong }) {
+export default function PracticeJournal({ onSelectSong: _onSelectSong }) {
   const [sessions, setSessions] = useState([]);
   const [loading, setLoading] = useState(true);
 
@@ -26,7 +26,15 @@ export default function PracticeJournal({ onSelectSong }) {
   };
 
   useEffect(() => {
-    loadSessions();
+    let active = true;
+    getPracticeHistory().then((data) => {
+      if (!active) return;
+      setSessions(data || []);
+      setLoading(false);
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleClear = async () => {
@@ -176,8 +184,11 @@ export default function PracticeJournal({ onSelectSong }) {
                   </div>
                   <span className="session-meta">
                     {s.artist && `${s.artist} • `}
-                    {new Date(s.date).toLocaleDateString()} at{' '}
-                    {new Date(s.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    {(() => {
+                      const d = new Date(s.date);
+                      if (Number.isNaN(d.getTime())) return 'Recent session';
+                      return `${d.toLocaleDateString()} at ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+                    })()}
                   </span>
                 </div>
 

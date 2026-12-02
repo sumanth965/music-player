@@ -8514,10 +8514,12 @@ html.lenis body {
 
 .hit-rating-pop {
   position: absolute;
-  top: -24px;
+  top: -18px;
   font-weight: 800;
-  font-size: 13px;
+  font-size: 12px;
   letter-spacing: 0.5px;
+  pointer-events: none;
+  z-index: 5;
 }
 
 .hit-rating-pop.rating-perfect {
@@ -8532,6 +8534,10 @@ html.lenis body {
 
 .hit-rating-pop.rating-good {
   color: #fbbf24;
+}
+
+.hit-rating-pop.rating-miss {
+  color: #f87171;
 }
 
 /* VU Meter */
@@ -9021,6 +9027,40 @@ html.lenis body {
 .status-pill.good {
   background: rgba(96, 165, 250, 0.2);
   color: #60a5fa;
+}
+
+.status-pill.miss {
+  background: rgba(248, 113, 113, 0.2);
+  color: #f87171;
+}
+
+.cents-pill {
+  font-size: 10px;
+  font-weight: 600;
+  color: #d6c8ba;
+  background: rgba(255, 255, 255, 0.08);
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.results-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #e7ddd3;
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease;
+}
+
+.results-close-btn:hover {
+  background: rgba(234, 88, 12, 0.24);
+  color: #fff;
 }
 
 .drill-line-btn {
@@ -13020,6 +13060,87 @@ html.lenis body {
     font-size: 11px;
   }
 }
+
+/* Practice Studio Missing Utility Styles */
+.row-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.fast-chip,
+.chorus-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.fast-chip {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.3);
+}
+
+.chorus-chip {
+  background: rgba(234, 88, 12, 0.18);
+  color: #fb923c;
+  border: 1px solid rgba(234, 88, 12, 0.32);
+}
+
+.game-alert-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  margin-top: 10px;
+  border-radius: 10px;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #fecaca;
+  font-size: 13px;
+}
+
+.retry-mic-btn {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(234, 88, 12, 0.85);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.retry-mic-btn:hover {
+  background: #ea580c;
+}
+
+.coach-loading-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 240px;
+  color: var(--text-muted, #8c7a6b);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.session-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 
 
 

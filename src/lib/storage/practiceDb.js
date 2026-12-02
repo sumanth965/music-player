@@ -16,34 +16,40 @@ const STORE_DAILY_PLANS = 'daily_plans';
  * @returns {Object}
  */
 export function normalizeSessionRecord(rec = {}) {
-  return {
-    id: rec.id,
+  const normalized = {
     date: rec.date || new Date().toISOString(),
     exerciseType: rec.exerciseType || 'game', // 'game' | 'looper' | 'warmup' | 'range'
     songTitle: rec.songTitle || 'Practice Session',
     artist: rec.artist || '',
-    score: typeof rec.score === 'number' ? rec.score : 0,
+    score: Number.isFinite(rec.score) ? rec.score : 0,
     grade: rec.grade || 'B',
-    pitchAccuracy: typeof rec.pitchAccuracy === 'number' ? rec.pitchAccuracy : 75,
-    maxStreak: typeof rec.maxStreak === 'number' ? rec.maxStreak : 0,
+    pitchAccuracy: Number.isFinite(rec.pitchAccuracy) ? rec.pitchAccuracy : 75,
+    maxStreak: Number.isFinite(rec.maxStreak) ? rec.maxStreak : 0,
     lineScores: Array.isArray(rec.lineScores) ? rec.lineScores : [],
     drillId: rec.drillId || null,
     drillName: rec.drillName || null,
     rootKey: rec.rootKey || null,
     difficultyTier: rec.difficultyTier || 'standard',
-    validSampleRatio: typeof rec.validSampleRatio === 'number' ? rec.validSampleRatio : 1.0,
-    durationSeconds: typeof rec.durationSeconds === 'number' ? rec.durationSeconds : 0,
+    validSampleRatio: Number.isFinite(rec.validSampleRatio) ? rec.validSampleRatio : 1.0,
+    durationSeconds: Number.isFinite(rec.durationSeconds) ? rec.durationSeconds : 0,
   };
+  if (rec.id != null) normalized.id = rec.id;
+  return normalized;
 }
 
+let cachedDbPromise = null;
+
 /**
- * Opens or initializes the IndexedDB database.
+ * Opens or initializes the IndexedDB database (singleton cached).
  * Handles schema upgrades gracefully without wiping existing records.
  * @returns {Promise<IDBDatabase>}
  */
 export function openPracticeDb() {
-  return new Promise((resolve, reject) => {
+  if (cachedDbPromise) return cachedDbPromise;
+
+  cachedDbPromise = new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
+      cachedDbPromise = null;
       return reject(new Error('IndexedDB not supported in this environment'));
     }
 
@@ -77,9 +83,30 @@ export function openPracticeDb() {
       }
     };
 
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    request.onblocked = () => {
+      cachedDbPromise = null;
+      reject(new Error('IndexedDB upgrade blocked by another open tab'));
+    };
+
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => {
+        db.close();
+        cachedDbPromise = null;
+      };
+      db.onclose = () => {
+        cachedDbPromise = null;
+      };
+      resolve(db);
+    };
+
+    request.onerror = () => {
+      cachedDbPromise = null;
+      reject(request.error);
+    };
   });
+
+  return cachedDbPromise;
 }
 
 /**
@@ -99,10 +126,15 @@ export async function savePracticeSession(session) {
       const tx = db.transaction(STORE_SESSIONS, 'readwrite');
       const store = tx.objectStore(STORE_SESSIONS);
       const req = store.add(normalized);
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
+      let insertedId = 0;
+      req.onsuccess = () => {
+        insertedId = req.result;
+      };
+      tx.oncomplete = () => resolve(insertedId);
+      tx.onerror = () => reject(tx.error || req.error);
+      tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
     });
-  } catch (err) {
+  } catch {
     try {
       const prev = JSON.parse(localStorage.getItem('swar_practice_history') || '[]');
       const id = Date.now();
@@ -138,7 +170,9 @@ export async function getPracticeHistory() {
   } catch {
     try {
       const raw = JSON.parse(localStorage.getItem('swar_practice_history') || '[]');
-      return raw.map(normalizeSessionRecord);
+      const normalized = raw.map(normalizeSessionRecord);
+      normalized.sort((a, b) => new Date(b.date) - new Date(a.date));
+      return normalized;
     } catch {
       return [];
     }
@@ -157,8 +191,9 @@ export async function deletePracticeSession(id) {
       const tx = db.transaction(STORE_SESSIONS, 'readwrite');
       const store = tx.objectStore(STORE_SESSIONS);
       const req = store.delete(id);
-      req.onsuccess = () => resolve(true);
-      req.onerror = () => reject(req.error);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error || req.error);
+      tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
     });
   } catch {
     try {
@@ -189,6 +224,7 @@ export async function clearPracticeHistory() {
         resolve(true);
       };
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
     });
   } catch {
     localStorage.removeItem('swar_practice_history');
@@ -210,8 +246,9 @@ export async function saveDailyPlan(plan) {
       const tx = db.transaction(STORE_DAILY_PLANS, 'readwrite');
       const store = tx.objectStore(STORE_DAILY_PLANS);
       const req = store.put(plan);
-      req.onsuccess = () => resolve(true);
-      req.onerror = () => reject(req.error);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error || req.error);
+      tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
     });
   } catch {
     try {

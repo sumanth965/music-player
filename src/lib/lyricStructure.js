@@ -26,8 +26,9 @@ export function countSyllables(text) {
   const indicMatches = cleaned.match(/[\u0900-\u097F\u0C80-\u0CFF\u0B80-\u0BFF\u0C00-\u0C7F]/gu);
   let indicCount = indicMatches ? Math.ceil(indicMatches.length * 0.6) : 0;
 
-  // For Latin text: split words and count vowel groups
-  const words = cleaned.replace(/[^a-z\s'-]/g, ' ').split(/\s+/).filter(Boolean);
+  // For Latin text: fold accents then split words and count vowel groups
+  const latinNormalized = cleaned.normalize('NFKD').replace(/\p{M}/gu, '');
+  const words = latinNormalized.replace(/[^a-z\s'-]/g, ' ').split(/\s+/).filter(Boolean);
   let latinCount = 0;
 
   for (const word of words) {
@@ -52,7 +53,7 @@ export function countSyllables(text) {
  * @returns {{ words: Array<{text: string, start: number, end: number}>, text: string }}
  */
 export function parseEnhancedLrcLine(line, _fallbackStart = 0) {
-  const wordRegex = /<(\d+):(\d+(?:\.\d+)?)>\s*([^<]+)/g;
+  const wordRegex = /<(\d+):(\d+(?:\.\d+)?)>([^<]*)/g;
   const words = [];
   let match;
   let rawText = '';
@@ -62,14 +63,12 @@ export function parseEnhancedLrcLine(line, _fallbackStart = 0) {
     const secs = parseFloat(match[2]);
     const wordText = match[3];
     const start = mins * 60 + secs;
-    words.push({ text: wordText.trim(), start, end: start + 0.35 });
-    rawText += wordText;
-  }
-
-  // Adjust ends so each word ends when the next starts
-  for (let i = 0; i < words.length; i++) {
-    if (i < words.length - 1) {
-      words[i].end = Math.max(words[i].start + 0.05, words[i + 1].start);
+    if (words.length > 0) {
+      words[words.length - 1].end = Math.max(words[words.length - 1].start + 0.05, start);
+    }
+    if (wordText.trim()) {
+      words.push({ text: wordText.trim(), start, end: start + 0.35 });
+      rawText += wordText;
     }
   }
 
@@ -132,29 +131,38 @@ export function parseWordLyrics(input, { interpolateWords = false } = {}) {
     // Check if it's LRC format
     const lines = input.split(/\r?\n/);
     let autoId = 0;
+    let plainOffset = 0;
     for (const raw of lines) {
-      const match = raw.match(/\[(\d+):(\d+(?:\.\d+)?)\](.*)/);
-      if (match) {
-        const time = parseFloat(match[1]) * 60 + parseFloat(match[2]);
-        const content = match[3];
-        const parsed = parseEnhancedLrcLine(content, time);
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      if (/^\[(?:ti|ar|al|au|by|offset|length|re|ve):/i.test(trimmed)) continue;
+
+      const matches = [...trimmed.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)];
+      if (matches.length > 0) {
+        const content = trimmed.replace(/\[(\d+):(\d+(?:\.\d+)?)\]/g, '').trim();
+        for (const match of matches) {
+          const time = parseFloat(match[1]) * 60 + parseFloat(match[2]);
+          const parsed = parseEnhancedLrcLine(content, time);
+          rawLines.push({
+            id: `line-${autoId++}`,
+            time,
+            text: parsed.text || content,
+            words: parsed.words.length ? parsed.words : undefined,
+          });
+        }
+      } else {
         rawLines.push({
           id: `line-${autoId++}`,
-          time,
-          text: parsed.text || content.trim(),
-          words: parsed.words.length ? parsed.words : undefined,
+          time: plainOffset,
+          endTime: plainOffset + 3.5,
+          text: trimmed,
         });
-      } else if (raw.trim()) {
-        rawLines.push({
-          id: `line-${autoId++}`,
-          time: 0,
-          text: raw.trim(),
-        });
+        plainOffset += 3.5;
       }
     }
   } else if (Array.isArray(input)) {
     rawLines = input;
-  } else if (input.lines && Array.isArray(input.lines)) {
+  } else if (Array.isArray(input.lines) && input.lines.length > 0) {
     rawLines = input.lines;
   } else if (input.plainLyrics) {
     return parseWordLyrics(input.plainLyrics, { interpolateWords });
@@ -163,24 +171,25 @@ export function parseWordLyrics(input, { interpolateWords = false } = {}) {
   if (!rawLines.length) return [];
 
   // Sort by time
-  const sorted = [...rawLines].sort((a, b) => (a.time || 0) - (b.time || 0));
+  const sorted = [...rawLines].sort((a, b) => (Number(a.time) || 0) - (Number(b.time) || 0));
 
   // Compute end times and syllables for each line
   const processed = sorted.map((line, idx) => {
+    const time = Number.isFinite(line.time) ? line.time : 0;
     const nextLine = sorted[idx + 1];
-    let endTime = line.endTime;
+    let endTime = Number.isFinite(line.endTime) ? line.endTime : (Number.isFinite(line.end) ? line.end : null);
 
-    if (!endTime) {
+    if (endTime === null) {
       if (line.words && line.words.length > 0) {
         endTime = line.words[line.words.length - 1].end;
       } else if (nextLine && Number.isFinite(nextLine.time)) {
-        endTime = Math.max(line.time + 0.5, nextLine.time - 0.15);
+        endTime = Math.max(time + 0.5, nextLine.time - 0.15);
       } else {
-        endTime = line.time + 3.5;
+        endTime = time + 3.5;
       }
     }
 
-    const duration = Math.max(0.4, endTime - (line.time || 0));
+    const duration = Math.max(0.4, endTime - time);
     const syllableCount = countSyllables(line.text);
     const syllablesPerSec = parseFloat((syllableCount / duration).toFixed(1));
     const isFast = syllablesPerSec >= 3.8;
@@ -192,13 +201,13 @@ export function parseWordLyrics(input, { interpolateWords = false } = {}) {
 
     return {
       id: line.id || `line-${idx}`,
-      time: line.time || 0,
+      time,
       endTime,
       text: line.text || '',
       romanized: line.romanized || line.phonetic || null,
       words: (line.words && line.words.length > 0)
         ? line.words
-        : (interpolateWords ? interpolateMissingWords({ text: line.text, time: line.time, endTime }) : null),
+        : (interpolateWords ? interpolateMissingWords({ text: line.text, time, endTime }) : null),
       syllableCount,
       syllablesPerSec,
       isFast,
@@ -323,7 +332,8 @@ export function getActiveIndices(lines, time) {
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (time >= line.time && time <= line.endTime + 0.2) {
+    const nextStart = lines[i + 1]?.time ?? Infinity;
+    if (time >= line.time && time <= line.endTime + 0.2 && time < nextStart) {
       activeLineIndex = i;
       break;
     }

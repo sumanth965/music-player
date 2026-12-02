@@ -65,7 +65,11 @@ export function artworkLuma(url: string): number | null {
  *  Each artwork is decoded once: opening and closing the player reuses its colours. */
 export function extractColors(url: string): Promise<RGBTriplet[] | null> {
   const known = extracted.get(url);
-  if (known) return known;
+  if (known) {
+    extracted.delete(url);
+    extracted.set(url, known);
+    return known;
+  }
   const pending = decodeColors(url).then((colors) => {
     if (!colors) extracted.delete(url);
     return colors;

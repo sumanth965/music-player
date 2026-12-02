@@ -36,11 +36,20 @@ export default async function handler(req, res) {
     });
   }
 
+  const MAX_BYTES = 25 * 1024 * 1024;
   try {
-    // Read raw request buffer for multipart forwarding
+    // Read raw request buffer for multipart forwarding with size limit
     const chunks = [];
+    let totalBytes = 0;
     for await (const chunk of req) {
-      chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+      totalBytes += buf.byteLength;
+      if (totalBytes > MAX_BYTES) {
+        return res.status(413).json({
+          error: 'Audio upload exceeds 25MB limit. Please downsample before transcribing.',
+        });
+      }
+      chunks.push(buf);
     }
     const bodyBuffer = Buffer.concat(chunks);
     const contentType = req.headers['content-type'] || 'multipart/form-data';
@@ -52,6 +61,7 @@ export default async function handler(req, res) {
         'Content-Type': contentType,
       },
       body: bodyBuffer,
+      signal: AbortSignal.timeout(60_000),
     });
 
     const responseText = await groqResponse.text();

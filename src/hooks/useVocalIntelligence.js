@@ -18,40 +18,80 @@ import {
 } from '../lib/vocalIntelligence/practicePlanGenerator';
 import { generateCoachInsights } from '../lib/vocalIntelligence/vocalInsights';
 
+const DIFFICULTY_STORAGE_KEY = 'swar_difficulty_tier';
+
 export function useVocalIntelligence() {
   const [sessions, setSessions] = useState([]);
   const [vocalRange, setVocalRange] = useState(null);
   const [dailyPlan, setDailyPlan] = useState(null);
-  const [manualDifficulty, setManualDifficulty] = useState(null);
+  const [manualDifficulty, setManualDifficultyState] = useState(() => {
+    try {
+      const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(DIFFICULTY_STORAGE_KEY) : null;
+      return saved || null;
+    } catch {
+      return null;
+    }
+  });
   const [loading, setLoading] = useState(true);
+
+  const setManualDifficulty = useCallback((tier) => {
+    setManualDifficultyState(tier);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        if (tier) localStorage.setItem(DIFFICULTY_STORAGE_KEY, tier);
+        else localStorage.removeItem(DIFFICULTY_STORAGE_KEY);
+      }
+    } catch {
+      /* ignore storage errors */
+    }
+  }, []);
+
+  const loadIntelligence = useCallback(async () => {
+    const history = await getPracticeHistory();
+    const range = getStoredVocalRange();
+    const today = getTodayDateString();
+    let plan = await getDailyPlan(today);
+    if (!plan) {
+      plan = generateDailyPlan(history, range, today);
+      await saveDailyPlan(plan);
+    }
+    return { history: history || [], range, plan };
+  }, []);
 
   // Load primary data
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const history = await getPracticeHistory();
-      setSessions(history || []);
-
-      const range = getStoredVocalRange();
-      setVocalRange(range);
-
-      const today = getTodayDateString();
-      let plan = await getDailyPlan(today);
-      if (!plan) {
-        plan = generateDailyPlan(history, range, today);
-        await saveDailyPlan(plan);
-      }
-      setDailyPlan(plan);
+      const data = await loadIntelligence();
+      setSessions(data.history);
+      setVocalRange(data.range);
+      setDailyPlan(data.plan);
     } catch (err) {
       console.warn('[useVocalIntelligence] Failed to refresh intelligence:', err);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadIntelligence]);
 
   useEffect(() => {
-    refresh();
-  }, [refresh]);
+    let active = true;
+    loadIntelligence()
+      .then((data) => {
+        if (!active) return;
+        setSessions(data.history);
+        setVocalRange(data.range);
+        setDailyPlan(data.plan);
+      })
+      .catch((err) => {
+        if (active) console.warn('[useVocalIntelligence] Failed to load intelligence:', err);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [loadIntelligence]);
 
   // Derived Intelligence Computations (memoized to prevent re-render thrashing)
   const weakSections = useMemo(() => {
@@ -76,11 +116,16 @@ export function useVocalIntelligence() {
 
   // Actions
   const toggleTask = useCallback(async (taskId) => {
-    if (!dailyPlan) return;
-    const updated = togglePlanTask(dailyPlan, taskId);
-    setDailyPlan(updated);
-    await saveDailyPlan(updated);
-  }, [dailyPlan]);
+    let updatedPlan = null;
+    setDailyPlan((prev) => {
+      if (!prev) return prev;
+      updatedPlan = togglePlanTask(prev, taskId);
+      return updatedPlan;
+    });
+    if (updatedPlan) {
+      await saveDailyPlan(updatedPlan);
+    }
+  }, []);
 
   const removeSession = useCallback(async (id) => {
     await deletePracticeSession(id);

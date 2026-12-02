@@ -82,7 +82,6 @@ export function cleanTitleArtifacts(text) {
   return text
     .replace(/\s*[([](?:official\s*(?:video|audio|music\s*video|lyric\s*video|visualizer)|lyrics?|4k|hd|hq|explicit|clean|audio|remaster(?:ed)?(?:\s*\d{4})?|album\s*version|single\s*version|radio\s*edit)[^)\]]*[)\]]/gi, '')
     .replace(/\s*\[(?:320kbps|flac|128k|mp3)\]/gi, '')
-    .replace(/^(?:[a-z]?\d{1,3}[\s._-]+)+/i, '')
     .trim();
 }
 
@@ -269,10 +268,10 @@ export async function readAudioMetadata(file) {
   if (!file) return result;
 
   try {
-    // Read first 256 KB which usually holds all ID3v2 or FLAC header metadata
-    const buffer = await file.slice(0, 262144).arrayBuffer();
-    const bytes = new Uint8Array(buffer);
-    const view = new DataView(buffer);
+    // Read first 256 KB which usually holds headers; expand up to 4 MB if an ID3v2 tag (e.g. cover art) is larger
+    let buffer = await file.slice(0, 262144).arrayBuffer();
+    let bytes = new Uint8Array(buffer);
+    let view = new DataView(buffer);
 
     // 1. ID3v2 parsing
     if (bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) { // "ID3"
@@ -281,9 +280,27 @@ export async function readAudioMetadata(file) {
                       ((bytes[7] & 0x7f) << 14) |
                       ((bytes[8] & 0x7f) << 7) |
                       (bytes[9] & 0x7f);
+      const needed = Math.min(file.size, Math.min(10 + tagSize, 4 * 1024 * 1024));
+      if (needed > bytes.length) {
+        buffer = await file.slice(0, needed).arrayBuffer();
+        bytes = new Uint8Array(buffer);
+        view = new DataView(buffer);
+      }
 
       const maxPos = Math.min(bytes.length, 10 + tagSize);
       let pos = 10;
+      // Skip ID3v2 extended header if flag bit 6 (0x40) is set
+      if ((bytes[5] & 0x40) && pos + 4 <= maxPos) {
+        if (version === 3) {
+          pos += 4 + view.getUint32(pos);
+        } else if (version === 4) {
+          const extSize = ((bytes[pos] & 0x7f) << 21) |
+                          ((bytes[pos + 1] & 0x7f) << 14) |
+                          ((bytes[pos + 2] & 0x7f) << 7) |
+                          (bytes[pos + 3] & 0x7f);
+          pos += extSize;
+        }
+      }
 
       while (pos < maxPos - 10) {
         if (bytes[pos] === 0) break; // padding reached
@@ -496,33 +513,45 @@ export async function readAudioMetadata(file) {
       }
     }
 
-    // 3. MP4 / M4A metadata atoms
+    // 3. MP4 / M4A metadata atoms (check head first, then tail if moov sits after mdat)
     if (bytes.length >= 8 && String.fromCharCode(...bytes.subarray(4, 8)) === 'ftyp') {
-      try {
-        const atomText = new TextDecoder('iso-8859-1').decode(bytes);
-        const findAtom = (name) => {
-          const idx = atomText.indexOf(name);
-          if (idx < 0) return '';
-          const dataIdx = atomText.indexOf('data', idx);
-          if (dataIdx > idx && dataIdx < idx + 40 && dataIdx + 12 < bytes.length) {
-            const size = view.getUint32(dataIdx - 4);
-            const contentLen = size - 16;
-            if (contentLen > 0 && dataIdx + 12 + contentLen <= bytes.length) {
-              return new TextDecoder('utf-8').decode(bytes.subarray(dataIdx + 12, dataIdx + 12 + contentLen)).trim();
+      const scanMp4 = (bufBytes, bufView) => {
+        try {
+          const atomText = new TextDecoder('iso-8859-1').decode(bufBytes);
+          const findAtom = (name) => {
+            const idx = atomText.indexOf(name);
+            if (idx < 0) return '';
+            const dataIdx = atomText.indexOf('data', idx);
+            if (dataIdx > idx && dataIdx < idx + 40 && dataIdx + 12 < bufBytes.length) {
+              const size = bufView.getUint32(dataIdx - 4);
+              const contentLen = size - 16;
+              if (contentLen > 0 && dataIdx + 12 + contentLen <= bufBytes.length) {
+                return new TextDecoder('utf-8').decode(bufBytes.subarray(dataIdx + 12, dataIdx + 12 + contentLen)).trim();
+              }
             }
+            return '';
+          };
+          if (!result.title) result.title = findAtom('\xa9nam');
+          if (!result.artist) result.artist = findAtom('\xa9ART');
+          if (!result.album) result.album = findAtom('\xa9alb');
+          if (!result.comment) result.comment = findAtom('\xa9cmt');
+          const m4aLyrics = findAtom('\xa9lyr');
+          if (m4aLyrics && !result.lyrics) {
+            result.lyrics = parseLrcText(m4aLyrics);
           }
-          return '';
-        };
-        if (!result.title) result.title = findAtom('\xa9nam') || findAtom('nam');
-        if (!result.artist) result.artist = findAtom('\xa9ART') || findAtom('ART');
-        if (!result.album) result.album = findAtom('\xa9alb') || findAtom('alb');
-        if (!result.comment) result.comment = findAtom('\xa9cmt') || findAtom('cmt');
-        const m4aLyrics = findAtom('\xa9lyr') || findAtom('lyr');
-        if (m4aLyrics && !result.lyrics) {
-          result.lyrics = parseLrcText(m4aLyrics);
+        } catch {
+          /* ignore m4a error */
         }
-      } catch {
-        /* ignore m4a error */
+      };
+      scanMp4(bytes, view);
+      if ((!result.title || !result.artist) && file.size > bytes.length) {
+        try {
+          const tailStart = Math.max(0, file.size - (2 << 20));
+          const tailBuf = await file.slice(tailStart).arrayBuffer();
+          scanMp4(new Uint8Array(tailBuf), new DataView(tailBuf));
+        } catch {
+          /* ignore m4a tail error */
+        }
       }
     }
 
@@ -622,11 +651,12 @@ export async function processLocalFiles(fileList) {
 
   if (!audioFiles.length) return [];
 
-  // Look for generic folder cover image: cover.jpg, folder.jpg, front.jpg
+  // Look for generic folder cover image: cover.jpg, folder.jpg, front.jpg (create ObjectURL lazily)
+  let folderCoverFile = null;
   let folderCoverUrl = '';
   for (const [name, file] of imageFiles.entries()) {
     if (/^(cover|folder|front|album|art)$/i.test(name)) {
-      folderCoverUrl = URL.createObjectURL(file);
+      folderCoverFile = file;
       break;
     }
   }
@@ -665,7 +695,8 @@ export async function processLocalFiles(fileList) {
     if (!artwork && imageFiles.has(base)) {
       artwork = URL.createObjectURL(imageFiles.get(base));
     }
-    if (!artwork && folderCoverUrl) {
+    if (!artwork && folderCoverFile) {
+      if (!folderCoverUrl) folderCoverUrl = URL.createObjectURL(folderCoverFile);
       artwork = folderCoverUrl;
     }
 
@@ -685,6 +716,9 @@ export async function processLocalFiles(fileList) {
 
     localAudioFilesCache.set(trackId, file);
     localAudioFilesCache.set(localUrl, file);
+    while (localAudioFilesCache.size > 100) {
+      localAudioFilesCache.delete(localAudioFilesCache.keys().next().value);
+    }
 
     tracks.push({
       id: trackId,

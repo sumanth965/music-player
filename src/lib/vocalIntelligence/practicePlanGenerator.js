@@ -99,9 +99,14 @@ export function generateDailyPlan(sessions = [], vocalRange = null, dateString =
     },
   ];
 
+  const titleDate = dateString ? new Date(`${planDate}T12:00:00`) : new Date();
+  const formattedDate = Number.isNaN(titleDate.getTime())
+    ? planDate
+    : titleDate.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
+
   return {
     date: planDate,
-    title: `Daily Vocal Routine (${new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })})`,
+    title: `Daily Vocal Routine (${formattedDate})`,
     totalDurationMinutes: tasks.reduce((sum, t) => sum + t.durationMinutes, 0),
     tasks,
     completedCount: 0,
